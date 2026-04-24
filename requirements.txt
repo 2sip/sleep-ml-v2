@@ -1,0 +1,11 @@
+mne
+numpy
+pandas
+scipy
+scikit-learn
+lightgbm
+torch
+pyarrow
+matplotlib
+shap
+pytest
