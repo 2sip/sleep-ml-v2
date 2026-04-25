@@ -69,7 +69,8 @@ if __name__ == "__main__":
   # Filter rows with missing target
   df = df.dropna(subset=['Cognitive_Impairment'])
   
-  X = df.drop(columns=['Cognitive_Impairment', 'PatientID', 'SiteID'])
+  drop_cols = ['Cognitive_Impairment', 'PatientID', 'SiteID', 'BDSPPatientID', 'BidsFolder', 'CreationTime', 'Last_Known_Visit_Date']
+  X = df.drop(columns=[c for c in drop_cols if c in df.columns])
   y = df['Cognitive_Impairment']
   groups = df['PatientID']
   
