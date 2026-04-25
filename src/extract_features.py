@@ -37,7 +37,13 @@ def main():
   args = parser.parse_args()
   
   train_demographics = pd.read_csv(os.path.join(args.data_dir, "training_set/demographics.csv"))
+  # Filter only patients with a valid label
+  train_demographics = train_demographics.dropna(subset=['Cognitive_Impairment'])
+  
   supp_demographics = pd.read_csv(os.path.join(args.data_dir, "supplementary_set/demographics.csv"))
+  supp_demographics = supp_demographics.dropna(subset=['Cognitive_Impairment'])
+  
+  leaky_cols = ['Time_to_Event', 'Time_to_Last_Visit']
   
   all_features = []
   
@@ -70,6 +76,11 @@ def main():
         caisr_ch_names = []
         
         feats = get_all_features(physio_data, physio_ch_names, caisr_data, caisr_ch_names, demographics)
+        
+        # Remove leaky features
+        for col in leaky_cols:
+          feats.pop(col, None)
+          
         feats['PatientID'] = demographics['BDSPPatientID']
         feats['SiteID'] = site
         all_features.append(feats)
