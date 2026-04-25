@@ -108,6 +108,33 @@ def extract_caisr_probs(caisr_data):
     features[f'std_{col}'] = np.std(caisr_data[col])
   return features
 
+def extract_caisr_events(caisr_data, sfreq):
+  """Extracts event indices (Arousals, Respiratory, Limb Movements)."""
+  features = {}
+  duration_hrs = len(next(iter(caisr_data.values()))) / (sfreq * 3600) if caisr_data else 0
+  if duration_hrs == 0:
+    return features
+
+  # Arousal Index
+  if 'arousal_caisr' in caisr_data:
+    # Arousal is usually a binary mask or event marker
+    events = np.diff((caisr_data['arousal_caisr'] > 0).astype(int)) > 0
+    features['Arousal_Index'] = np.sum(events) / duration_hrs
+
+  # Respiratory Events (AHI)
+  if 'resp_caisr' in caisr_data:
+    # Instructions mention OA, CA, MA, HY. 
+    # Usually these are encoded as different non-zero values.
+    events = np.diff((caisr_data['resp_caisr'] > 0).astype(int)) > 0
+    features['AHI'] = np.sum(events) / duration_hrs
+
+  # Limb Movements
+  if 'limb_caisr' in caisr_data:
+    events = np.diff((caisr_data['limb_caisr'] > 0).astype(int)) > 0
+    features['PLM_Index'] = np.sum(events) / duration_hrs
+
+  return features
+
 def get_all_features(physio_data, physio_ch_names, caisr_data, caisr_ch_names, demographics):
   """Combines all features into a single vector."""
   features = {}
@@ -115,6 +142,7 @@ def get_all_features(physio_data, physio_ch_names, caisr_data, caisr_ch_names, d
   if caisr_data:
     features.update(extract_sleep_architecture(caisr_data, 2))
     features.update(extract_caisr_probs(caisr_data))
+    features.update(extract_caisr_events(caisr_data, 2))
   
   # Demographics
   features.update(demographics)
