@@ -94,23 +94,23 @@ def main():
           
           # If we are in training and missing target, skip (already filtered in demographics but double check)
           if subset == 'training_set' and 'Cognitive_Impairment' not in demographics:
-             continue
+            continue
         
-        # Placeholder for CAISR data
-        caisr_data = {} 
-        caisr_ch_names = []
+          # Placeholder for CAISR data
+          caisr_data = {} 
+          caisr_ch_names = []
         
-        feats = get_all_features(physio_data, physio_ch_names, caisr_data, caisr_ch_names, demographics)
+          feats = get_all_features(physio_data, physio_ch_names, caisr_data, caisr_ch_names, demographics)
         
-        # Remove leaky features
-        for col in leaky_cols:
-          feats.pop(col, None)
+          # Remove leaky features
+          for col in leaky_cols:
+            feats.pop(col, None)
           
-        feats['PatientID'] = demographics['BDSPPatientID']
-        feats['SiteID'] = site
-        all_features.append(feats)
-      except Exception as e:
-        print(f"Error extracting features from {npz_file}: {e}")
+          feats['PatientID'] = demographics['BDSPPatientID']
+          feats['SiteID'] = site
+          all_features.append(feats)
+        except Exception as e:
+          print(f"Error extracting features from {npz_file}: {e}")
         
   df = pd.DataFrame(all_features)
   df.to_csv(args.output, index=False)
