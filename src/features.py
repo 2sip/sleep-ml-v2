@@ -64,16 +64,62 @@ def extract_eeg_features(data, sfreq, ch_names):
     
   return features
 
+def extract_spo2_features(data, sfreq, ch_names):
+  """Extracts SpO2 (Oxygenation) features."""
+  features = {}
+  spo2_idx = next((i for i, ch in enumerate(ch_names) if ch == 'SPO2'), None)
+  
+  if spo2_idx is None:
+    return features
+    
+  signal = data[spo2_idx]
+  # Assuming signal is percentage 0-100. If it's 0-1, multiply by 100.
+  if np.nanmean(signal) < 1.0:
+    signal = signal * 100
+    
+  features['SPO2_mean'] = np.nanmean(signal)
+  features['SPO2_min'] = np.nanmin(signal)
+  features['SPO2_T90'] = np.sum(signal < 90) / (sfreq * 60) # minutes below 90%
+  
+  # Approximate ODI (Oxygen Desaturation Index): 3% drops lasting > 10s
+  # Simplified version for baseline
+  diff = np.diff(signal)
+  drops = np.sum(diff < -3.0) 
+  duration_hrs = len(signal) / (sfreq * 3600)
+  features['SPO2_ODI_approx'] = drops / duration_hrs if duration_hrs > 0 else 0
+
+  return features
+
+def extract_resp_features(data, sfreq, ch_names):
+  """Extracts basic Respiratory features from Thorax/Abdomen/Airflow."""
+  features = {}
+  resp_channels = ['RESP_THORAX', 'RESP_ABDOMEN', 'RESP_AIRFLOW']
+  
+  for resp_ch in resp_channels:
+    idx = next((i for i, ch in enumerate(ch_names) if ch == resp_ch), None)
+    if idx is not None:
+      signal = data[idx]
+      # Variance of the respiratory signal as a basic proxy for effort/variability
+      features[f'{resp_ch}_variance'] = np.var(signal)
+      # Spectral peak to estimate respiratory rate
+      f, psd = welch(signal, sfreq, nperseg=int(sfreq * 60))
+      valid_f_idx = (f >= 0.05) & (f <= 0.5) # Typical breathing range 3-30 breaths/min
+      if np.sum(valid_f_idx) > 0:
+        peak_freq = f[valid_f_idx][np.argmax(psd[valid_f_idx])]
+        features[f'{resp_ch}_rate_hz'] = peak_freq
+  return features
+
 def extract_hrv_features(data, sfreq, ch_names):
-  """Extracts HRV features from ECG."""
+  """Extracts basic HRV features from ECG."""
   features = {}
   ecg_indices = [i for i, ch in enumerate(ch_names) if any(e in ch for e in ['ECG', 'EKG'])]
   
   if not ecg_indices:
     return features
     
-  # Simple HRV extraction (placeholder for more complex R-peak detection)
-  # In a real scenario, use biosppy or neurokit2
+  signal = data[ecg_indices[0]]
+  # Very simplified variance of ECG signal as a placeholder for SDNN/RMSSD
+  features['ECG_variance'] = np.var(signal)
   return features
 
 def extract_sleep_architecture(caisr_data, sfreq):
@@ -139,6 +185,10 @@ def get_all_features(physio_data, physio_ch_names, caisr_data, caisr_ch_names, d
   """Combines all features into a single vector."""
   features = {}
   features.update(extract_eeg_features(physio_data, 100, physio_ch_names))
+  features.update(extract_spo2_features(physio_data, 100, physio_ch_names))
+  features.update(extract_resp_features(physio_data, 100, physio_ch_names))
+  features.update(extract_hrv_features(physio_data, 100, physio_ch_names))
+  
   if caisr_data:
     features.update(extract_sleep_architecture(caisr_data, 2))
     features.update(extract_caisr_probs(caisr_data))

@@ -138,7 +138,8 @@ if __name__ == "__main__":
 
   groups = df['PatientID']
 
-  psg_cols = [c for c in X_norm.columns if any(p in c for p in ['rel_power', 'slowing_ratio'])]
+  psg_cols = [c for c in X_norm.columns if any(p in c for p in ['rel_power', 'slowing_ratio', 'SPO2_', 'RESP_', 'ECG_'])]
+
   caisr_cols = [c for c in X_norm.columns if any(p in c for p in ['caisr', 'TST', 'Efficiency', 'Index', 'AHI', 'pct_'])]
   demo_cols = [c for c in X_norm.columns if c not in psg_cols and c not in caisr_cols]
   age_cols = [c for c in demo_cols if 'Age' in c]
