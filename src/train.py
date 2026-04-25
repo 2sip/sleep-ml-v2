@@ -117,10 +117,34 @@ if __name__ == "__main__":
     age_corr = np.corrcoef(X['Age'], y)[0, 1]
     print(f"Correlation between Age and CI: {age_corr:.4f}")
 
-  print("Training Baseline (Logistic Regression L1)...")
+  # Define feature groups for ablation
+  psg_cols = [c for c in X.columns if any(p in c for p in ['rel_power', 'slowing_ratio'])]
+  caisr_cols = [c for c in X.columns if any(p in c for p in ['caisr', 'TST', 'Efficiency', 'Index', 'AHI', 'pct_'])]
+  demo_cols = [c for c in X.columns if c not in psg_cols and c not in caisr_cols]
+
+  ablations = {
+    "Full Model": X.columns.tolist(),
+    "PSG Only": psg_cols,
+    "CAISR Only": caisr_cols,
+    "Demographics Only": demo_cols,
+    "PSG + Demographics": psg_cols + demo_cols,
+    "PSG + CAISR": psg_cols + caisr_cols,
+  }
+
+  print("\n" + "="*30)
+  print("RUNNING ABLATION STUDY")
+  print("="*30)
+
+  results = []
+  for name, cols in ablations.items():
+    if not cols:
+      continue
+    X_sub = X[cols]
+    mean, std = train_gbdt(X_sub, y, groups)
+    print(f"{name:20} | AUROC: {mean:.4f} +/- {std:.4f} ({len(cols)} features)")
+    results.append({"Model": name, "AUROC": mean})
+
+  print("\n" + "="*30)
+  print("Detailed Baseline (Logistic Regression) on Full Model:")
   lr_mean, lr_std = train_baseline(X, y, groups)
   print(f"Baseline AUROC: {lr_mean:.4f} +/- {lr_std:.4f}")
-
-  print("\nTraining GBDT (HistGradientBoosting)...")
-  gbdt_mean, gbdt_std = train_gbdt(X, y, groups)
-  print(f"GBDT AUROC: {gbdt_mean:.4f} +/- {gbdt_std:.4f}")
