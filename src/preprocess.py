@@ -67,24 +67,65 @@ def apply_filters(data, sfreq, ch_type):
   b, a = butter(4, [low, high], btype='bandpass', fs=sfreq)
   return filtfilt(b, a, data)
 
+def get_canonical_channels(raw):
+  """Maps diverse site names to a canonical 6-channel montage."""
+  canonical_map = {
+    'F3-M2': ['F3-M2', 'F3:M2', 'F3/M2', 'F3-A2', 'F3:A2'],
+    'F4-M1': ['F4-M1', 'F4:M1', 'F4/M1', 'F4-A1', 'F4:A1'],
+    'C3-M2': ['C3-M2', 'C3:M2', 'C3/M2', 'C3-A2', 'C3:A2'],
+    'C4-M1': ['C4-M1', 'C4:M1', 'C4/M1', 'C4-A1', 'C4:A1'],
+    'O1-M2': ['O1-M2', 'O1:M2', 'O1/M2', 'O1-A2', 'O1:A2'],
+    'O2-M1': ['O2-M1', 'O2:M1', 'O2/M1', 'O2-A1', 'O2:A1'],
+    'SPO2': ['SPO2', 'SAO2', 'SPO2_AVG', 'SPO2-REF']
+  }
+  
+  existing_chs = [ch.upper() for ch in raw.ch_names]
+  data_list = []
+  found_names = []
+  
+  for target, aliases in canonical_map.items():
+    # 1. Look for direct match
+    match = next((a for a in aliases if a in existing_chs), None)
+    if match:
+      data_list.append(raw.get_data(picks=raw.ch_names[existing_chs.index(match)]))
+      found_names.append(target)
+      continue
+    
+    # 2. Synthesize from components (e.g., F3 and M2)
+    if '-' in target:
+      base, ref = target.split('-')
+      if base in existing_chs and ref in existing_chs:
+        d_base = raw.get_data(picks=raw.ch_names[existing_chs.index(base)])
+        d_ref = raw.get_data(picks=raw.ch_names[existing_chs.index(ref)])
+        data_list.append(d_base - d_ref)
+        found_names.append(target)
+        
+  if not data_list:
+    return None, []
+    
+  return np.concatenate(data_list, axis=0), found_names
+
 def preprocess_edf(edf_path, target_sfreq=100, duration_hrs=8):
-  """Loads and preprocesses an EDF file."""
+  """Loads and preprocesses an EDF file using canonical mapping."""
   raw = mne.io.read_raw_edf(edf_path, preload=True, verbose=False)
   
-  # Normalize channel names
-  rename_dict = {ch: normalize_channel_name(ch) for ch in raw.ch_names}
-  raw.rename_channels(rename_dict)
-  
-  # Handle differential channels if needed (e.g., F3-M2 if F3 and M2 exist separately)
-  # This part is complex and depends on specific site naming conventions.
-  # For now, we assume channels are mostly ready or named as differentials.
-  
-  # Resample
-  raw.resample(target_sfreq)
-  
+  # Canonical Mapping and Synthesis
+  data, ch_names = get_canonical_channels(raw)
+  if data is None:
+    # Fallback to whatever is there if no canonicals found
+    raw.resample(target_sfreq)
+    data = raw.get_data()
+    ch_names = [normalize_channel_name(ch) for ch in raw.ch_names]
+  else:
+    # We have canonical data, now resample manually or via MNE
+    # Simplest: create a new Raw object with our data
+    info = mne.create_info(ch_names=ch_names, sfreq=raw.info['sfreq'], ch_types='eeg')
+    raw = mne.io.RawArray(data, info, verbose=False)
+    raw.resample(target_sfreq)
+    data = raw.get_data()
+
   # Filter
-  data = raw.get_data()
-  for i, ch_name in enumerate(raw.ch_names):
+  for i, ch_name in enumerate(ch_names):
     if any(eeg in ch_name for eeg in EEG_CHANNELS):
       data[i] = apply_filters(data[i], target_sfreq, 'EEG')
     elif any(ecg in ch_name for ecg in ECG_CHANNELS):
