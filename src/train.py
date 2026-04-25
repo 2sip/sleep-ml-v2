@@ -36,9 +36,6 @@ def train_baseline(X, y, groups):
   cv = StratifiedGroupKFold(n_splits=5)
   scores = []
 
-  # Ensure X is numeric and handle NaNs
-  X = X.select_dtypes(include=[np.number]).fillna(0)
-
   for train_idx, val_idx in cv.split(X, y, groups):
     X_train, X_val = X.iloc[train_idx], X.iloc[val_idx]
     y_train, y_val = y.iloc[train_idx], y.iloc[val_idx]
@@ -69,11 +66,27 @@ if __name__ == "__main__":
   # Filter rows with missing target
   df = df.dropna(subset=['Cognitive_Impairment'])
   
+  # Ensure target is discrete (0/1) for classification
+  df['Cognitive_Impairment'] = df['Cognitive_Impairment'].map({'True': 1, 'False': 0, True: 1, False: 0, '1': 1, '0': 0, 1: 1, 0: 0})
+  df = df.dropna(subset=['Cognitive_Impairment'])
+  df['Cognitive_Impairment'] = df['Cognitive_Impairment'].astype(int)
+
+  if len(df['Cognitive_Impairment'].unique()) < 2:
+    print("Error: Only one class found in target variable. Training requires at least two classes.")
+    exit(1)
+
   drop_cols = ['Cognitive_Impairment', 'PatientID', 'SiteID', 'BDSPPatientID', 'BidsFolder', 'CreationTime', 'Last_Known_Visit_Date']
   X = df.drop(columns=[c for c in drop_cols if c in df.columns])
+  
+  # Filter to numeric features only
+  X = X.select_dtypes(include=[np.number]).fillna(0)
+  
   y = df['Cognitive_Impairment']
   groups = df['PatientID']
   
+  print(f"Training on {len(df)} samples with {X.shape[1]} features.")
+  print(f"Target distribution:\n{y.value_counts()}")
+
   print("Training Baseline (Logistic Regression L1)...")
   lr_mean, lr_std = train_baseline(X, y, groups)
   print(f"Baseline AUROC: {lr_mean:.4f} +/- {lr_std:.4f}")
