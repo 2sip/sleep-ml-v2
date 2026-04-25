@@ -28,11 +28,12 @@ import numpy as np
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import GroupKFold, StratifiedGroupKFold
 from sklearn.metrics import roc_auc_score
+from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import Pipeline
 import argparse
-# import lightgbm as lgb
 
 def train_baseline(X, y, groups):
-  """Trains Logistic Regression with L1 penalty."""
+  """Trains Logistic Regression with L1 penalty and scaling."""
   cv = StratifiedGroupKFold(n_splits=5)
   scores = []
 
@@ -40,11 +41,29 @@ def train_baseline(X, y, groups):
     X_train, X_val = X.iloc[train_idx], X.iloc[val_idx]
     y_train, y_val = y.iloc[train_idx], y.iloc[val_idx]
 
-    model = LogisticRegression(l1_ratio=1.0, solver='liblinear', random_state=42)
+    # Pipeline handles scaling automatically during cross-validation
+    model = Pipeline([
+      ('scaler', StandardScaler()),
+      ('clf', LogisticRegression(l1_ratio=1.0, solver='liblinear', max_iter=1000, random_state=42))
+    ])
+    
     model.fit(X_train, y_train)
 
     probs = model.predict_proba(X_val)[:, 1]
     scores.append(roc_auc_score(y_val, probs))
+
+  # Final fit on all data to show top features
+  final_model = Pipeline([
+    ('scaler', StandardScaler()),
+    ('clf', LogisticRegression(l1_ratio=1.0, solver='liblinear', max_iter=1000, random_state=42))
+  ])
+  final_model.fit(X, y)
+  
+  coefs = pd.Series(final_model.named_steps['clf'].coef_[0], index=X.columns)
+  print("\nTop 10 Positive Features (Predicting CI):")
+  print(coefs.sort_values(ascending=False).head(10))
+  print("\nTop 10 Negative Features (Predicting Healthy):")
+  print(coefs.sort_values(ascending=True).head(10))
 
   return np.mean(scores), np.std(scores)
 
