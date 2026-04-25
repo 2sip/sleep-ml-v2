@@ -121,12 +121,18 @@ if __name__ == "__main__":
   psg_cols = [c for c in X.columns if any(p in c for p in ['rel_power', 'slowing_ratio'])]
   caisr_cols = [c for c in X.columns if any(p in c for p in ['caisr', 'TST', 'Efficiency', 'Index', 'AHI', 'pct_'])]
   demo_cols = [c for c in X.columns if c not in psg_cols and c not in caisr_cols]
+  
+  # Fine-grained demographics
+  age_cols = [c for c in demo_cols if 'Age' in c]
+  bmi_cols = [c for c in demo_cols if 'BMI' in c]
 
   ablations = {
     "Full Model": X.columns.tolist(),
     "PSG Only": psg_cols,
     "CAISR Only": caisr_cols,
     "Demographics Only": demo_cols,
+    "Age Only": age_cols,
+    "BMI Only": bmi_cols,
     "PSG + Demographics": psg_cols + demo_cols,
     "PSG + CAISR": psg_cols + caisr_cols,
   }
