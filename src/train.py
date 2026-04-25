@@ -133,6 +133,7 @@ if __name__ == "__main__":
     "Demographics Only": demo_cols,
     "Age Only": age_cols,
     "BMI Only": bmi_cols,
+    "PSG + Age (No BMI)": psg_cols + age_cols,
     "PSG + Demographics": psg_cols + demo_cols,
     "PSG + CAISR": psg_cols + caisr_cols,
   }
