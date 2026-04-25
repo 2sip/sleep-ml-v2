@@ -68,24 +68,27 @@ def apply_filters(data, sfreq, ch_type):
   return filtfilt(b, a, data)
 
 def get_canonical_channels(raw):
-  """Maps diverse site names to a canonical 6-channel montage."""
+  """Maps diverse site names to a canonical montage based on inventory summaries."""
   canonical_map = {
-    'F3-M2': ['F3-M2', 'F3:M2', 'F3/M2', 'F3-A2', 'F3:A2'],
-    'F4-M1': ['F4-M1', 'F4:M1', 'F4/M1', 'F4-A1', 'F4:A1'],
-    'C3-M2': ['C3-M2', 'C3:M2', 'C3/M2', 'C3-A2', 'C3:A2'],
-    'C4-M1': ['C4-M1', 'C4:M1', 'C4/M1', 'C4-A1', 'C4:A1'],
-    'O1-M2': ['O1-M2', 'O1:M2', 'O1/M2', 'O1-A2', 'O1:A2'],
-    'O2-M1': ['O2-M1', 'O2:M1', 'O2/M1', 'O2-A1', 'O2:A1'],
-    'SPO2': ['SPO2', 'SAO2', 'SPO2_AVG', 'SPO2-REF']
+    'F3-M2': ['F3-M2', 'F3:M2', 'F3/M2', 'F3-A2', 'F3:A2', 'F3-REF', 'F3:REF'],
+    'F4-M1': ['F4-M1', 'F4:M1', 'F4/M1', 'F4-A1', 'F4:A1', 'F4-REF', 'F4:REF'],
+    'C3-M2': ['C3-M2', 'C3:M2', 'C3/M2', 'C3-A2', 'C3:A2', 'C3-REF', 'C3:REF'],
+    'C4-M1': ['C4-M1', 'C4:M1', 'C4/M1', 'C4-A1', 'C4:A1', 'C4-REF', 'C4:REF'],
+    'O1-M2': ['O1-M2', 'O1:M2', 'O1/M2', 'O1-A2', 'O1:A2', 'O1-REF', 'O1:REF'],
+    'O2-M1': ['O2-M1', 'O2:M1', 'O2/M1', 'O2-A1', 'O2:A1', 'O2-REF', 'O2:REF'],
+    'SPO2': ['SPO2', 'SAO2', 'SPO2_AVG', 'SPO2-REF', 'SAO2_AVG'],
+    'RESP_THORAX': ['THORAX', 'CHEST', 'THROAT', 'CHEST_EFFORT', 'THORAX_EFFORT'],
+    'RESP_ABDOMEN': ['ABDOMINAL', 'ABDOMEN', 'ABD', 'ABDO_EFFORT', 'ABD_EFFORT'],
+    'RESP_AIRFLOW': ['AIRFLOW', 'C-FLOW', 'CFLOW', 'FLOW_DR', 'NASAL PRESSURE', 'NPT', 'THERM', 'THERMISTOR', 'PTAF', 'FLOW']
   }
   
   # Component aliases for synthesis
   comp_aliases = {
-    'F3': ['F3', 'EEG F3'], 'F4': ['F4', 'EEG F4'],
-    'C3': ['C3', 'EEG C3'], 'C4': ['C4', 'EEG C4'],
-    'O1': ['O1', 'EEG O1'], 'O2': ['O2', 'EEG O2'],
-    'M1': ['M1', 'A1', 'EEG M1', 'EEG A1'],
-    'M2': ['M2', 'A2', 'EEG M2', 'EEG A2']
+    'F3': ['F3', 'EEG F3', 'F3-REF'], 'F4': ['F4', 'EEG F4', 'F4-REF'],
+    'C3': ['C3', 'EEG C3', 'C3-REF'], 'C4': ['C4', 'EEG C4', 'C4-REF'],
+    'O1': ['O1', 'EEG O1', 'O1-REF'], 'O2': ['O2', 'EEG O2', 'O2-REF'],
+    'M1': ['M1', 'A1', 'EEG M1', 'EEG A1', 'REF', 'M1-REF'],
+    'M2': ['M2', 'A2', 'EEG M2', 'EEG A2', 'REF', 'M2-REF']
   }
   
   existing_chs = [ch.upper() for ch in raw.ch_names]
@@ -140,14 +143,17 @@ def preprocess_edf(edf_path, target_sfreq=100, duration_hrs=8):
 
   # Filter
   for i, ch_name in enumerate(ch_names):
-    if any(eeg in ch_name for eeg in EEG_CHANNELS):
+    if any(eeg in ch_name for eeg in ['F3', 'F4', 'C3', 'C4', 'O1', 'O2']):
       data[i] = apply_filters(data[i], target_sfreq, 'EEG')
-    elif any(ecg in ch_name for ecg in ECG_CHANNELS):
-      data[i] = apply_filters(data[i], target_sfreq, 'ECG')
-    elif any(emg in ch_name for emg in EMG_CHANNELS):
-      data[i] = apply_filters(data[i], target_sfreq, 'EMG')
-    elif any(resp in ch_name for resp in RESP_CHANNELS):
+    elif 'SPO2' in ch_name or 'SAO2' in ch_name:
+      # Use custom SpO2 processing if needed, for now treat as signals
+      pass
+    elif 'RESP' in ch_name:
       data[i] = apply_filters(data[i], target_sfreq, 'RESP')
+    elif 'EKG' in ch_name or 'ECG' in ch_name:
+      data[i] = apply_filters(data[i], target_sfreq, 'ECG')
+    elif 'EMG' in ch_name or 'CHIN' in ch_name:
+      data[i] = apply_filters(data[i], target_sfreq, 'EMG')
       
   # Padding/Trimming to duration_hrs
   target_samples = int(duration_hrs * 3600 * target_sfreq)
