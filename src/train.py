@@ -94,17 +94,32 @@ if __name__ == "__main__":
     print("Error: Only one class found in target variable. Training requires at least two classes.")
     exit(1)
 
-  drop_cols = ['Cognitive_Impairment', 'PatientID', 'SiteID', 'BDSPPatientID', 'BidsFolder', 'CreationTime', 'Last_Known_Visit_Date']
+  # Drop non-predictive/leaky/procedural columns
+  drop_cols = [
+    'Cognitive_Impairment', 'PatientID', 'SiteID', 'BDSPPatientID', 
+    'BidsFolder', 'CreationTime', 'Last_Known_Visit_Date', 'SessionID'
+  ]
+  
+  # Prepare Features
+  y = df['Cognitive_Impairment']
   X = df.drop(columns=[c for c in drop_cols if c in df.columns])
   
-  # Filter to numeric features only
+  # Encode Categorical Features
+  cat_cols = ['Sex', 'Race', 'Ethnicity']
+  X = pd.get_dummies(X, columns=[c for c in cat_cols if c in X.columns], drop_first=True)
+  
+  # Filter to numeric features only and handle NaNs
   X = X.select_dtypes(include=[np.number]).fillna(0)
   
-  y = df['Cognitive_Impairment']
   groups = df['PatientID']
   
   print(f"Training on {len(df)} samples with {X.shape[1]} features.")
   print(f"Target distribution:\n{y.value_counts()}")
+  
+  # Sanity check Age correlation
+  if 'Age' in X.columns:
+    age_corr = np.corrcoef(X['Age'], y)[0, 1]
+    print(f"Correlation between Age and CI: {age_corr:.4f}")
 
   print("Training Baseline (Logistic Regression L1)...")
   lr_mean, lr_std = train_baseline(X, y, groups)
