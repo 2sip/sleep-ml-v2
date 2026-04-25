@@ -79,12 +79,21 @@ def get_canonical_channels(raw):
     'SPO2': ['SPO2', 'SAO2', 'SPO2_AVG', 'SPO2-REF']
   }
   
+  # Component aliases for synthesis
+  comp_aliases = {
+    'F3': ['F3', 'EEG F3'], 'F4': ['F4', 'EEG F4'],
+    'C3': ['C3', 'EEG C3'], 'C4': ['C4', 'EEG C4'],
+    'O1': ['O1', 'EEG O1'], 'O2': ['O2', 'EEG O2'],
+    'M1': ['M1', 'A1', 'EEG M1', 'EEG A1'],
+    'M2': ['M2', 'A2', 'EEG M2', 'EEG A2']
+  }
+  
   existing_chs = [ch.upper() for ch in raw.ch_names]
   data_list = []
   found_names = []
   
   for target, aliases in canonical_map.items():
-    # 1. Look for direct match
+    # 1. Look for direct match (pre-computed differential)
     match = next((a for a in aliases if a in existing_chs), None)
     if match:
       data_list.append(raw.get_data(picks=raw.ch_names[existing_chs.index(match)]))
@@ -93,11 +102,16 @@ def get_canonical_channels(raw):
     
     # 2. Synthesize from components (e.g., F3 and M2)
     if '-' in target:
-      base, ref = target.split('-')
-      if base in existing_chs and ref in existing_chs:
-        d_base = raw.get_data(picks=raw.ch_names[existing_chs.index(base)])
-        d_ref = raw.get_data(picks=raw.ch_names[existing_chs.index(ref)])
+      base_key, ref_key = target.split('-')
+      base_match = next((a for a in comp_aliases.get(base_key, []) if a in existing_chs), None)
+      ref_match = next((a for a in comp_aliases.get(ref_key, []) if a in existing_chs), None)
+      
+      if base_match and ref_match:
+        d_base = raw.get_data(picks=raw.ch_names[existing_chs.index(base_match)])
+        # Correctly get the data for the reference
+        d_ref = raw.get_data(picks=raw.ch_names[existing_chs.index(ref_match)])
         data_list.append(d_base - d_ref)
+
         found_names.append(target)
         
   if not data_list:
