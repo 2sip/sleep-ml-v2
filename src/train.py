@@ -67,6 +67,50 @@ def train_gbdt(X, y, groups):
 
   return np.mean(scores), np.std(scores)
 
+from sklearn.model_selection import GroupKFold, StratifiedGroupKFold, LeaveOneGroupOut
+
+def train_loso(X, y, sites):
+  """Trains using Leave-One-Site-Out cross-validation."""
+  logo = LeaveOneGroupOut()
+  scores = []
+  
+  print("\n" + "-"*30)
+  print("LEAVE-ONE-SITE-OUT (LOSO) CV")
+  print("-"*30)
+
+  for train_idx, val_idx in logo.split(X, y, sites):
+    X_train, X_val = X.iloc[train_idx], X.iloc[val_idx]
+    y_train, y_val = y.iloc[train_idx], y.iloc[val_idx]
+    site_out = sites.iloc[val_idx].unique()[0]
+    
+    model = Pipeline([
+      ('scaler', StandardScaler()),
+      ('clf', LogisticRegression(l1_ratio=1.0, solver='liblinear', max_iter=1000, random_state=42))
+    ])
+    model.fit(X_train, y_train)
+    probs = model.predict_proba(X_val)[:, 1]
+    auc = roc_auc_score(y_val, probs)
+    print(f"Held out Site: {site_out:10} | AUROC: {auc:.4f}")
+    scores.append(auc)
+    
+  return np.mean(scores), np.std(scores)
+
+def check_site_leakage(X, sites):
+  """Checks if features can predict the site (Domain Leakage)."""
+  print("\n" + "-"*30)
+  print("SITE PREDICTABILITY CHECK")
+  print("-"*30)
+  
+  # Predict SiteID instead of CI
+  model = HistGradientBoostingClassifier(random_state=42)
+  cv = GroupKFold(n_splits=3)
+  
+  # Site prediction AUROC (multiclass handling simplified to accuracy here)
+  from sklearn.model_selection import cross_val_score
+  scores = cross_val_score(model, X, sites, cv=3)
+  print(f"Site Prediction Accuracy: {np.mean(scores):.4f} (Chance: {1/len(np.unique(sites)):.4f})")
+  print("High accuracy means features are site-dependent.")
+
 if __name__ == "__main__":
   parser = argparse.ArgumentParser()
   parser.add_argument("--feature_file", default="features.csv")
@@ -155,3 +199,10 @@ if __name__ == "__main__":
   print("Detailed Baseline (Logistic Regression) on Full Model:")
   lr_mean, lr_std = train_baseline(X, y, groups)
   print(f"Baseline AUROC: {lr_mean:.4f} +/- {lr_std:.4f}")
+
+  # Site Robustness Checks
+  sites = df['SiteID']
+  loso_mean, loso_std = train_loso(X, y, sites)
+  print(f"\nAverage LOSO AUROC: {loso_mean:.4f} +/- {loso_std:.4f}")
+  
+  check_site_leakage(X, sites)
