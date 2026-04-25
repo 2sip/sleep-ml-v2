@@ -89,9 +89,8 @@ def main():
           physio_ch_names = data_npz['ch_names']
           
           file_name = os.path.basename(npz_file)
-          # More robust patient ID extraction: sub-<SiteId><BDSPPatientID>_ses...
-          # The SiteId is the directory name.
-          # We can try to find the BDSPPatientID by matching the filename.
+          # npz_file is like sub-I0002150001401_ses-2.npz
+          base_name = file_name.replace('.npz', '')
           
           # Simplified: find row where BidsFolder matches sub-<SiteId><BDSPPatientID>
           bids_folder = file_name.split('_')[0]
@@ -111,8 +110,8 @@ def main():
           if subset == 'training_set' and 'Cognitive_Impairment' not in demographics:
             continue
         
-          # Load CAISR data
-          caisr_data, caisr_ch_names = load_caisr_data(args.data_dir, subset, site, bids_folder)
+          # Load CAISR data using the full base name (e.g. sub-XXX_ses-1)
+          caisr_data, caisr_ch_names = load_caisr_data(args.data_dir, subset, site, base_name)
         
           feats = get_all_features(physio_data, physio_ch_names, caisr_data, caisr_ch_names, demographics)
         
