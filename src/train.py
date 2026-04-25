@@ -118,16 +118,34 @@ if __name__ == "__main__":
   
   print(f"Applying Site-Wise Normalization to {len(df)} samples...")
   X_norm = normalize_within_sites(X, sites)
+  
+  # SITE AGNOSTIC FILTER: Drop features that have 0 variance in ANY site
+  # These are usually missing channels that act as Site IDs
+  cols_to_drop = []
+  for site in sites.unique():
+    site_vars = X.loc[sites == site].std()
+    cols_to_drop.extend(site_vars[site_vars == 0].index.tolist())
+  
+  cols_to_drop = list(set(cols_to_drop))
+  print(f"Dropping {len(cols_to_drop)} site-specific constant features (Signatures).")
+  X_norm = X_norm.drop(columns=cols_to_drop)
+  
+  # Check Label Balance per Site
+  print("\nLabel Balance per Site:")
+  for site in sites.unique():
+    count = y[sites == site].value_counts(normalize=True).to_dict()
+    print(f"Site {site}: {count}")
+
   groups = df['PatientID']
 
-  psg_cols = [c for c in X.columns if any(p in c for p in ['rel_power', 'slowing_ratio'])]
-  caisr_cols = [c for c in X.columns if any(p in c for p in ['caisr', 'TST', 'Efficiency', 'Index', 'AHI', 'pct_'])]
-  demo_cols = [c for c in X.columns if c not in psg_cols and c not in caisr_cols]
+  psg_cols = [c for c in X_norm.columns if any(p in c for p in ['rel_power', 'slowing_ratio'])]
+  caisr_cols = [c for c in X_norm.columns if any(p in c for p in ['caisr', 'TST', 'Efficiency', 'Index', 'AHI', 'pct_'])]
+  demo_cols = [c for c in X_norm.columns if c not in psg_cols and c not in caisr_cols]
   age_cols = [c for c in demo_cols if 'Age' in c]
   bmi_cols = [c for c in demo_cols if 'BMI' in c]
 
   ablations = {
-    "Full Model (Norm)": X.columns.tolist(),
+    "Full Model (Norm)": X_norm.columns.tolist(),
     "PSG Only (Norm)": psg_cols,
     "Demographics Only (Norm)": demo_cols,
     "Age Only (Norm)": age_cols,
