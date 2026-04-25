@@ -37,39 +37,64 @@ def main():
   args = parser.parse_args()
   
   train_demographics = pd.read_csv(os.path.join(args.data_dir, "training_set/demographics.csv"))
-  # Filter only patients with a valid label
-  train_demographics = train_demographics.dropna(subset=['Cognitive_Impairment'])
+  # Filter only patients with a valid label if column exists
+  if 'Cognitive_Impairment' in train_demographics.columns:
+    train_demographics = train_demographics.dropna(subset=['Cognitive_Impairment'])
   
-  supp_demographics = pd.read_csv(os.path.join(args.data_dir, "supplementary_set/demographics.csv"))
-  supp_demographics = supp_demographics.dropna(subset=['Cognitive_Impairment'])
+  supp_demog_path = os.path.join(args.data_dir, "supplementary_set/demographics.csv")
+  if os.path.exists(supp_demog_path):
+    supp_demographics = pd.read_csv(supp_demog_path)
+    if 'Cognitive_Impairment' in supp_demographics.columns:
+      supp_demographics = supp_demographics.dropna(subset=['Cognitive_Impairment'])
+  else:
+    supp_demographics = pd.DataFrame()
   
   leaky_cols = ['Time_to_Event', 'Time_to_Last_Visit']
   
+  # Combine demographics for lookup
+  all_demographics = pd.concat([train_demographics, supp_demographics], ignore_index=True) if not supp_demographics.empty else train_demographics
+
   all_features = []
   
-  # Process training set cache
-  train_cache = os.path.join(args.cache_dir, "training_set")
-  for site in os.listdir(train_cache):
-    site_cache = os.path.join(train_cache, site)
-    if not os.path.isdir(site_cache):
+  # Process all cache subdirectories (training_set, supplementary_set)
+  for subset in ['training_set', 'supplementary_set']:
+    subset_cache = os.path.join(args.cache_dir, subset)
+    if not os.path.exists(subset_cache):
       continue
       
-    for npz_file in glob.glob(os.path.join(site_cache, "*.npz")):
-      try:
-        data_npz = np.load(npz_file)
-        physio_data = data_npz['data']
-        physio_ch_names = data_npz['ch_names']
+    for site in os.listdir(subset_cache):
+      site_cache = os.path.join(subset_cache, site)
+      if not os.path.isdir(site_cache):
+        continue
         
-        # Extract PatientID from filename: sub-<SiteId><BDSPPatientID>_ses-<num>.npz
-        file_name = os.path.basename(npz_file)
-        patient_id_part = file_name.split('_')[0].replace('sub-', '')
-        # This is a bit simplified, might need better parsing
-        
-        patient_row = train_demographics[train_demographics['BDSPPatientID'].astype(str).apply(lambda x: x in patient_id_part)]
-        if patient_row.empty:
-          continue
+      for npz_file in glob.glob(os.path.join(site_cache, "*.npz")):
+        try:
+          data_npz = np.load(npz_file)
+          physio_data = data_npz['data']
+          physio_ch_names = data_npz['ch_names']
           
-        demographics = patient_row.iloc[0].to_dict()
+          file_name = os.path.basename(npz_file)
+          # More robust patient ID extraction: sub-<SiteId><BDSPPatientID>_ses...
+          # The SiteId is the directory name.
+          # We can try to find the BDSPPatientID by matching the filename.
+          
+          # Simplified: find row where BidsFolder matches sub-<SiteId><BDSPPatientID>
+          bids_folder = file_name.split('_')[0]
+          patient_row = all_demographics[all_demographics['BidsFolder'] == bids_folder]
+          
+          if patient_row.empty:
+            # Fallback for different naming conventions
+            patient_id_part = bids_folder.replace(f'sub-{site}', '')
+            patient_row = all_demographics[all_demographics['BDSPPatientID'].astype(str) == patient_id_part]
+            
+          if patient_row.empty:
+            continue
+            
+          demographics = patient_row.iloc[0].to_dict()
+          
+          # If we are in training and missing target, skip (already filtered in demographics but double check)
+          if subset == 'training_set' and 'Cognitive_Impairment' not in demographics:
+             continue
         
         # Placeholder for CAISR data
         caisr_data = {} 
