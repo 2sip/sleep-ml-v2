@@ -85,10 +85,10 @@ def check_site_leakage(X, sites):
 
 def normalize_within_sites(X, sites):
   """Performs Z-score normalization independently for each site."""
-  X_norm = X.copy()
+  X_norm = X.copy().astype(float)
   for site in sites.unique():
     mask = (sites == site)
-    site_data = X.loc[mask]
+    site_data = X.loc[mask].astype(float)
     X_norm.loc[mask] = (site_data - site_data.mean()) / site_data.std().replace(0, 1)
   return X_norm.fillna(0)
 
@@ -112,7 +112,9 @@ if __name__ == "__main__":
   sites = df['SiteID']
   X = df.drop(columns=[c for c in drop_cols if c in df.columns])
   X = pd.get_dummies(X, columns=[c for c in ['Sex', 'Race', 'Ethnicity'] if c in X.columns], drop_first=True)
-  X = X.select_dtypes(include=[np.number]).fillna(0)
+  
+  # Crucial: cast to float BEFORE normalization
+  X = X.select_dtypes(include=[np.number]).fillna(0).astype(float)
   
   print(f"Applying Site-Wise Normalization to {len(df)} samples...")
   X_norm = normalize_within_sites(X, sites)
