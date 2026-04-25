@@ -26,8 +26,23 @@ import os
 import glob
 import numpy as np
 import pandas as pd
+import mne
 from features import get_all_features
 import argparse
+
+def load_caisr_data(data_dir, subset, site, bids_folder):
+  """Loads CAISR annotation EDF and returns a dictionary of signals."""
+  caisr_file = os.path.join(data_dir, subset, "algorithmic_annotations", site, f"{bids_folder}_caisr_annotations.edf")
+  if not os.path.exists(caisr_file):
+    return {}, []
+    
+  try:
+    raw = mne.io.read_raw_edf(caisr_file, preload=True, verbose=False)
+    data = {ch: raw.get_data(picks=ch)[0] for ch in raw.ch_names}
+    return data, raw.ch_names
+  except Exception as e:
+    print(f"Error loading CAISR file {caisr_file}: {e}")
+    return {}, []
 
 def main():
   parser = argparse.ArgumentParser()
@@ -96,9 +111,8 @@ def main():
           if subset == 'training_set' and 'Cognitive_Impairment' not in demographics:
             continue
         
-          # Placeholder for CAISR data
-          caisr_data = {} 
-          caisr_ch_names = []
+          # Load CAISR data
+          caisr_data, caisr_ch_names = load_caisr_data(args.data_dir, subset, site, bids_folder)
         
           feats = get_all_features(physio_data, physio_ch_names, caisr_data, caisr_ch_names, demographics)
         

@@ -79,26 +79,42 @@ def extract_hrv_features(data, sfreq, ch_names):
 def extract_sleep_architecture(caisr_data, sfreq):
   """Extracts sleep architecture features from CAISR annotations."""
   features = {}
-  # caisr_data channels: 'stage_caisr', etc.
-  # Stages: 0=W, 1=N1, 2=N2, 3=N3, 4=R
-  stages = caisr_data['stage_caisr']
-  
-  total_epochs = len(stages)
-  features['TST'] = np.sum(stages > 0) / (2 * 60) # 2Hz sfreq, convert to minutes
-  features['SE'] = features['TST'] / (total_epochs / (2 * 60)) if total_epochs > 0 else 0
-  
-  for stage in [0, 1, 2, 3, 4]:
-    stage_name = ['W', 'N1', 'N2', 'N3', 'REM'][stage]
-    features[f'pct_{stage_name}'] = np.sum(stages == stage) / total_epochs if total_epochs > 0 else 0
+  # Stages: 0=W, 1=N1, 2=N2, 3=N3, 4=R (standard mapping)
+  if 'stage_caisr' not in caisr_data:
+    return features
     
+  stages = caisr_data['stage_caisr']
+  total_epochs = len(stages)
+  if total_epochs == 0:
+    return features
+
+  # TST in minutes (assuming 30s epochs if sfreq=1/30, but instructions say 2Hz)
+  # If sfreq is 2Hz, 1 epoch is 0.5s. 
+  tst_seconds = np.sum(stages > 0) / sfreq
+  features['TST_hours'] = tst_seconds / 3600
+  features['Sleep_Efficiency'] = np.sum(stages > 0) / total_epochs
+  
+  for s_val, s_name in enumerate(['W', 'N1', 'N2', 'N3', 'REM']):
+    features[f'pct_{s_name}'] = np.sum(stages == s_val) / total_epochs
+    
+  return features
+
+def extract_caisr_probs(caisr_data):
+  """Extracts mean probabilities from CAISR model output."""
+  features = {}
+  prob_cols = [c for c in caisr_data.keys() if 'caisr_prob' in c]
+  for col in prob_cols:
+    features[f'mean_{col}'] = np.mean(caisr_data[col])
+    features[f'std_{col}'] = np.std(caisr_data[col])
   return features
 
 def get_all_features(physio_data, physio_ch_names, caisr_data, caisr_ch_names, demographics):
   """Combines all features into a single vector."""
   features = {}
   features.update(extract_eeg_features(physio_data, 100, physio_ch_names))
-  # features.update(extract_hrv_features(physio_data, 100, physio_ch_names))
-  # features.update(extract_sleep_architecture(caisr_data, 2))
+  if caisr_data:
+    features.update(extract_sleep_architecture(caisr_data, 2))
+    features.update(extract_caisr_probs(caisr_data))
   
   # Demographics
   features.update(demographics)
