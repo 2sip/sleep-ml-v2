@@ -2,24 +2,6 @@
 MIT License
 
 Copyright (c) 2026
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 """
 
 import os
@@ -30,6 +12,7 @@ from sklearn.model_selection import GroupKFold, StratifiedGroupKFold
 from sklearn.metrics import roc_auc_score
 from sklearn.preprocessing import StandardScaler
 from sklearn.pipeline import Pipeline
+from sklearn.ensemble import HistGradientBoostingClassifier
 import argparse
 
 def train_baseline(X, y, groups):
@@ -67,9 +50,22 @@ def train_baseline(X, y, groups):
 
   return np.mean(scores), np.std(scores)
 
-# def train_lgbm(X, y, groups):
-#   ...
+def train_gbdt(X, y, groups):
+  """Trains Histogram-based Gradient Boosting (LightGBM-like)."""
+  cv = StratifiedGroupKFold(n_splits=5)
+  scores = []
 
+  for train_idx, val_idx in cv.split(X, y, groups):
+    X_train, X_val = X.iloc[train_idx], X.iloc[val_idx]
+    y_train, y_val = y.iloc[train_idx], y.iloc[val_idx]
+
+    model = HistGradientBoostingClassifier(random_state=42)
+    model.fit(X_train, y_train)
+
+    probs = model.predict_proba(X_val)[:, 1]
+    scores.append(roc_auc_score(y_val, probs))
+
+  return np.mean(scores), np.std(scores)
 
 if __name__ == "__main__":
   parser = argparse.ArgumentParser()
@@ -124,7 +120,7 @@ if __name__ == "__main__":
   print("Training Baseline (Logistic Regression L1)...")
   lr_mean, lr_std = train_baseline(X, y, groups)
   print(f"Baseline AUROC: {lr_mean:.4f} +/- {lr_std:.4f}")
-  
-  # print("\nTraining LightGBM...")
-  # lgbm_mean, lgbm_std = train_lgbm(X, y, groups)
-  # print(f"LightGBM AUROC: {lgbm_mean:.4f} +/- {lgbm_std:.4f}")
+
+  print("\nTraining GBDT (HistGradientBoosting)...")
+  gbdt_mean, gbdt_std = train_gbdt(X, y, groups)
+  print(f"GBDT AUROC: {gbdt_mean:.4f} +/- {gbdt_std:.4f}")
