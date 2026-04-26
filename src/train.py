@@ -83,13 +83,21 @@ def check_site_leakage(X, sites):
   scores = cross_val_score(model, X, sites, cv=3)
   print(f"Site Prediction Accuracy: {np.mean(scores):.4f} (Chance: {1/len(np.unique(sites)):.4f})")
 
+from sklearn.preprocessing import StandardScaler, QuantileTransformer
+
 def normalize_within_sites(X, sites):
-  """Performs Z-score normalization independently for each site."""
+  """Performs Quantile Normalization independently for each site."""
   X_norm = X.copy().astype(float)
   for site in sites.unique():
     mask = (sites == site)
+    if mask.sum() < 10: # Skip sites with too few samples
+      continue
+    
     site_data = X.loc[mask].astype(float)
-    X_norm.loc[mask] = (site_data - site_data.mean()) / site_data.std().replace(0, 1)
+    # QuantileTransformer forces the data into a Normal distribution
+    qt = QuantileTransformer(output_distribution='normal', n_quantiles=min(len(site_data), 100), random_state=42)
+    X_norm.loc[mask] = qt.fit_transform(site_data)
+    
   return X_norm.fillna(0)
 
 if __name__ == "__main__":
