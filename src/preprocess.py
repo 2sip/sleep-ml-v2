@@ -168,17 +168,17 @@ def preprocess_edf(edf_path, target_sfreq=100, duration_hrs=8):
 def process_site(site_path, cache_dir, demographics_df):
   """Processes all EDF files in a site directory."""
   os.makedirs(cache_dir, exist_ok=True)
-  edf_files = glob.glob(os.path.join(site_path, "*.edf"))
+  edf_files = sorted(glob.glob(os.path.join(site_path, "*.edf")))
+  print(f"  Found {len(edf_files)} files in {site_path}")
   
-  for edf_file in edf_files:
+  for i, edf_file in enumerate(edf_files):
     file_name = os.path.basename(edf_file)
-    # Extract PatientID and Session from filename
-    # sub-<SiteId><BDSPPatientID>_ses-<num>.edf
     cache_path = os.path.join(cache_dir, file_name.replace('.edf', '.npz'))
     
     if os.path.exists(cache_path):
       continue
       
+    print(f"    [{i+1}/{len(edf_files)}] Processing {file_name}...")
     try:
       data, ch_names = preprocess_edf(edf_file)
       np.savez_compressed(cache_path, data=data, ch_names=ch_names)
@@ -193,18 +193,25 @@ if __name__ == "__main__":
   
   # Process training set
   train_physio = os.path.join(args.data_dir, "training_set/physiological_data")
-  train_demographics = pd.read_csv(os.path.join(args.data_dir, "training_set/demographics.csv"))
-  
-  for site in os.listdir(train_physio):
-    site_path = os.path.join(train_physio, site)
-    if os.path.isdir(site_path):
-      process_site(site_path, os.path.join(args.cache_dir, "training_set", site), train_demographics)
+  if os.path.exists(train_physio):
+    print(f"Processing Training Set: {train_physio}")
+    train_demographics = pd.read_csv(os.path.join(args.data_dir, "training_set/demographics.csv"))
+    for site in sorted(os.listdir(train_physio)):
+      site_path = os.path.join(train_physio, site)
+      if os.path.isdir(site_path):
+        print(f"Site: {site}")
+        process_site(site_path, os.path.join(args.cache_dir, "training_set", site), train_demographics)
 
   # Process supplementary set
   supp_physio = os.path.join(args.data_dir, "supplementary_set/physiological_data")
-  supp_demographics = pd.read_csv(os.path.join(args.data_dir, "supplementary_set/demographics.csv"))
-  
-  for site in os.listdir(supp_physio):
-    site_path = os.path.join(supp_physio, site)
-    if os.path.isdir(site_path):
-      process_site(site_path, os.path.join(args.cache_dir, "supplementary_set", site), supp_demographics)
+  supp_demog_path = os.path.join(args.data_dir, "supplementary_set/demographics.csv")
+  if os.path.exists(supp_physio) and os.path.exists(supp_demog_path):
+    print(f"\nProcessing Supplementary Set: {supp_physio}")
+    supp_demographics = pd.read_csv(supp_demog_path)
+    for site in sorted(os.listdir(supp_physio)):
+      site_path = os.path.join(supp_physio, site)
+      if os.path.isdir(site_path):
+        print(f"Site: {site}")
+        process_site(site_path, os.path.join(args.cache_dir, "supplementary_set", site), supp_demographics)
+  else:
+    print("\nSupplementary set not found, skipping.")
