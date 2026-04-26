@@ -66,6 +66,12 @@ def train_loso(X, y, sites):
     X_train, X_val = X.iloc[train_idx], X.iloc[val_idx]
     y_train, y_val = y.iloc[train_idx], y.iloc[val_idx]
     site_out = sites.iloc[val_idx].unique()[0]
+    
+    # Check if we have both classes in the val set
+    if len(np.unique(y_val)) < 2:
+        print(f"Skipping {site_out} - only one class in test set.")
+        continue
+
     model = Pipeline([
       ('scaler', StandardScaler()),
       ('clf', LogisticRegression(l1_ratio=1.0, solver='liblinear', max_iter=1000, random_state=42))
@@ -133,27 +139,21 @@ if __name__ == "__main__":
   X_norm = X_norm.drop(columns=list(set(cols_to_drop)))
   groups = df['PatientID']
 
+  # Group Analysis
   psg_cols = [c for c in X_norm.columns if any(p in c for p in ['rel_power', 'slowing_ratio', 'SPO2_', 'RESP_', 'ECG_'])]
-  caisr_cols = [c for c in X_norm.columns if any(p in c for p in ['caisr', 'TST', 'Efficiency', 'Index', 'AHI', 'pct_'])]
-  demo_cols = [c for c in X_norm.columns if c not in psg_cols and c not in caisr_cols]
+  demo_cols = [c for c in X_norm.columns if c not in psg_cols and 'caisr' not in c]
+  
+  # NEW: Robust Feature Selection (Drop the snitches)
+  robust_eeg_cols = [c for c in X_norm.columns if any(p in c for p in ['rel_power', 'slowing_ratio']) and 'SPO2' not in c and 'RESP' not in c]
+  robust_cols = robust_eeg_cols + ([c for c in X_norm.columns if 'Age' in c])
 
-  print("\n" + "="*30 + "\nABLATION STUDY (SITE-NORMALIZED)\n" + "="*30)
-  for name, cols in {"Full": X_norm.columns.tolist(), "PSG": psg_cols, "Demo": demo_cols}.items():
+  print("\n" + "="*30 + "\nFINAL ROBUST MODEL EVALUATION\n" + "="*30)
+  for name, cols in {"Full Model": X_norm.columns.tolist(), "Robust EEG + Age": robust_cols}.items():
     mean, std = train_gbdt(X_norm[cols], y, groups)
-    print(f"{name:10} | AUROC: {mean:.4f} +/- {std:.4f}")
+    print(f"{name:20} | AUROC: {mean:.4f} +/- {std:.4f}")
 
-  lr_mean, lr_std = train_baseline(X_norm, y, groups)
-  print(f"\nBaseline LR AUROC: {lr_mean:.4f} +/- {lr_std:.4f}")
+  print("\nDetailed LOSO on Robust Model (EEG + Age):")
+  loso_mean, loso_std = train_loso(X_norm[robust_cols], y, sites)
+  print(f"Robust Average LOSO AUROC: {loso_mean:.4f} +/- {loso_std:.4f}")
 
-  loso_mean, loso_std = train_loso(X_norm, y, sites)
-  print(f"\nAverage LOSO AUROC: {loso_mean:.4f} +/- {loso_std:.4f}")
-  
-  leakers = check_site_leakage(X_norm, sites)
-  
-  print("\n" + "-"*30 + "\nRE-RUNNING FULL MODEL WITHOUT TOP 20 SITE LEAKERS\n" + "-"*30)
-  X_blind = X_norm.drop(columns=leakers)
-  blind_mean, blind_std = train_gbdt(X_blind, y, groups)
-  print(f"Site-Blind Model AUROC: {blind_mean:.4f} +/- {blind_std:.4f}")
-  
-  loso_blind_mean, loso_blind_std = train_loso(X_blind, y, sites)
-  print(f"Site-Blind LOSO AUROC: {loso_blind_mean:.4f} +/- {loso_blind_std:.4f}")
+  check_site_leakage(X_norm, sites)
