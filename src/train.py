@@ -77,7 +77,8 @@ def get_hospital_blind_features(X, sites, threshold=0.45):
   print(f"\nScanning for Site Snitches (Threshold Accuracy: {threshold})...")
   blind_cols = []
   for col in X.columns:
-    model = LogisticRegression(max_iter=100, solver='liblinear')
+    # Use 'lbfgs' as it supports multiclass site prediction
+    model = LogisticRegression(max_iter=200, solver='lbfgs')
     score = np.mean(cross_val_score(model, X[[col]], sites, cv=3))
     if score <= threshold:
       blind_cols.append(col)
