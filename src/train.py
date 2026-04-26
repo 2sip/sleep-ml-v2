@@ -143,14 +143,15 @@ if __name__ == "__main__":
   psg_cols = [c for c in X_norm.columns if any(p in c for p in ['rel_power', 'slowing_ratio', 'SPO2_', 'RESP_', 'ECG_'])]
   demo_cols = [c for c in X_norm.columns if c not in psg_cols and 'caisr' not in c]
   
-  # NEW: Robust Feature Selection (Drop the snitches)
-  robust_eeg_cols = [c for c in X_norm.columns if any(p in c for p in ['rel_power', 'slowing_ratio']) and 'SPO2' not in c and 'RESP' not in c]
-  robust_cols = robust_eeg_cols + ([c for c in X_norm.columns if 'Age' in c])
+  # NEW: Robust Feature Selection (Include the new deep biomarkers)
+  robust_eeg_cols = [c for c in X_norm.columns if any(p in c for p in ['rel_power', 'slowing_ratio', '_SWA', '_SO']) and 'SPO2' not in c and 'RESP' not in c]
+  robust_hrv_cols = [c for c in X_norm.columns if 'ECG_RMSSD' in c]
+  robust_cols = robust_eeg_cols + robust_hrv_cols + ([c for c in X_norm.columns if 'Age' in c])
 
   print("\n" + "="*30 + "\nFINAL ROBUST MODEL EVALUATION\n" + "="*30)
   feature_groups = {
     "Full Model": X_norm.columns.tolist(),
-    "Robust EEG + Age": robust_cols,
+    "Robust EEG+Age+HRV": robust_cols,
     "CAISR Only": [c for c in X_norm.columns if 'caisr' in c or any(p in c for p in ['TST', 'Efficiency', 'Index', 'AHI', 'pct_'])]
   }
 
@@ -159,13 +160,20 @@ if __name__ == "__main__":
     # 1. CI Prediction Performance
     mean_auc, std_auc = train_gbdt(X_norm[cols], y, groups)
     
-    # 2. Site Leakage (How much does this group 'know' about the hospital?)
+    # 2. Site Leakage
     model_site = HistGradientBoostingClassifier(random_state=42)
     site_acc = np.mean(cross_val_score(model_site, X_norm[cols], sites, cv=3))
     
-    print(f"{name:20} | CI AUROC: {mean_auc:.4f} | Site Accuracy: {site_acc:.4f}")
+    print(f"{name:20} | CI AUROC: {mean_auc:.4f} | Site Accuracy: {site_acc:.4f} ({len(cols)} feats)")
+    
+    # Identify the 'snitch' in this specific group if accuracy is high
+    if site_acc > 0.50:
+      rf = RandomForestClassifier(n_estimators=50, random_state=42)
+      rf.fit(X_norm[cols], sites)
+      top_snitch = pd.Series(rf.feature_importances_, index=cols).idxmax()
+      print(f"      -> Top Snitch: {top_snitch}")
 
-  print("\nDetailed LOSO on Robust EEG + Age Model:")
+  print("\nDetailed LOSO on Robust Model:")
   loso_mean, loso_std = train_loso(X_norm[robust_cols], y, sites)
   print(f"Robust Average LOSO AUROC: {loso_mean:.4f} +/- {loso_std:.4f}")
 
