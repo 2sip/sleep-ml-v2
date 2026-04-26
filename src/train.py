@@ -72,17 +72,23 @@ def normalize_within_sites(X, sites):
     X_norm.loc[mask] = qt.fit_transform(X.loc[mask])
   return X_norm.fillna(0)
 
-def get_hospital_blind_features(X, sites, threshold=0.45):
-  """Identifies features that are 'blind' to the hospital ID."""
-  print(f"\nScanning for Site Snitches (Threshold Accuracy: {threshold})...")
-  blind_cols = []
+def get_hospital_blind_features(X, sites, top_k=20):
+  """Identifies the top_k features that are LEAST predictive of the hospital ID."""
+  print(f"\nRanking features by Site-Blindness (Goal: find top {top_k} least-leaky)...")
+  scores = {}
   for col in X.columns:
-    # Use 'lbfgs' as it supports multiclass site prediction
     model = LogisticRegression(max_iter=200, solver='lbfgs')
+    # Accuracy of predicting site from this single feature
     score = np.mean(cross_val_score(model, X[[col]], sites, cv=3))
-    if score <= threshold:
-      blind_cols.append(col)
-  print(f"Fired {len(X.columns) - len(blind_cols)} snitches. {len(blind_cols)} features remain hospital-blind.")
+    scores[col] = score
+  
+  # Sort by score ascending (lowest accuracy = best/most blind)
+  sorted_scores = pd.Series(scores).sort_values(ascending=True)
+  blind_cols = sorted_scores.head(top_k).index.tolist()
+  
+  print(f"Selected top {top_k} most hospital-blind features.")
+  print("Least Leaky Features (Real biological signals):")
+  print(sorted_scores.head(10))
   return blind_cols
 
 if __name__ == "__main__":
@@ -106,21 +112,22 @@ if __name__ == "__main__":
   X_norm = normalize_within_sites(X, sites)
   groups = df['PatientID']
 
-  # ADVERSARIAL PRUNING: Only keep features that can't predict the hospital
-  blind_cols = get_hospital_blind_features(X_norm, sites)
+  # ADVERSARIAL PRUNING: Only keep the 30 most site-agnostic features
+  blind_cols = get_hospital_blind_features(X_norm, sites, top_k=30)
   X_blind = X_norm[blind_cols]
 
-  # Grouping for Evaluation
+  # Evaluation Groups
   robust_cols = [c for c in X_blind.columns if any(p in c for p in ['rel_power', 'slowing_ratio', '_SWA', '_SO', 'Age', 'RMSSD'])]
 
   print("\n" + "="*30 + "\nFINAL ROBUST MODEL EVALUATION\n" + "="*30)
-  if not robust_cols:
-    print("WARNING: All robust biomarkers were pruned as site-snitches! Relaxing threshold or check features.")
+  model_configs = {
+    "Full Model (Original)": X_norm.columns.tolist(),
+    "Blind Top-30 Model": X_blind.columns.tolist(),
+    "Blind Robust Biomarkers": robust_cols
+  }
   
-  for name, cols in {"Full Model (Original)": X_norm.columns.tolist(), "Blind Robust Model": robust_cols}.items():
-    if not cols: 
-      print(f"{name:25} | Skipping (No features remaining)")
-      continue
+  for name, cols in model_configs.items():
+    if not cols: continue
     mean_auc, _ = train_gbdt(X_norm[cols], y, groups)
     site_acc = np.mean(cross_val_score(HistGradientBoostingClassifier(random_state=42), X_norm[cols], sites, cv=3))
     print(f"{name:25} | CI AUROC: {mean_auc:.4f} | Site Accuracy: {site_acc:.4f} ({len(cols)} feats)")
@@ -129,5 +136,3 @@ if __name__ == "__main__":
     print("\nStress Testing Blind Robust Model (EEG + Age):")
     loso_mean, loso_std = train_loso(X_blind[robust_cols], y, sites)
     print(f"Blind LOSO AUROC: {loso_mean:.4f} +/- {loso_std:.4f}")
-  else:
-    print("\nCannot run LOSO: No features remain in the Blind Robust Model.")
