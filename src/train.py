@@ -148,11 +148,24 @@ if __name__ == "__main__":
   robust_cols = robust_eeg_cols + ([c for c in X_norm.columns if 'Age' in c])
 
   print("\n" + "="*30 + "\nFINAL ROBUST MODEL EVALUATION\n" + "="*30)
-  for name, cols in {"Full Model": X_norm.columns.tolist(), "Robust EEG + Age": robust_cols}.items():
-    mean, std = train_gbdt(X_norm[cols], y, groups)
-    print(f"{name:20} | AUROC: {mean:.4f} +/- {std:.4f}")
+  feature_groups = {
+    "Full Model": X_norm.columns.tolist(),
+    "Robust EEG + Age": robust_cols,
+    "CAISR Only": [c for c in X_norm.columns if 'caisr' in c or any(p in c for p in ['TST', 'Efficiency', 'Index', 'AHI', 'pct_'])]
+  }
 
-  print("\nDetailed LOSO on Robust Model (EEG + Age):")
+  for name, cols in feature_groups.items():
+    if not cols: continue
+    # 1. CI Prediction Performance
+    mean_auc, std_auc = train_gbdt(X_norm[cols], y, groups)
+    
+    # 2. Site Leakage (How much does this group 'know' about the hospital?)
+    model_site = HistGradientBoostingClassifier(random_state=42)
+    site_acc = np.mean(cross_val_score(model_site, X_norm[cols], sites, cv=3))
+    
+    print(f"{name:20} | CI AUROC: {mean_auc:.4f} | Site Accuracy: {site_acc:.4f}")
+
+  print("\nDetailed LOSO on Robust EEG + Age Model:")
   loso_mean, loso_std = train_loso(X_norm[robust_cols], y, sites)
   print(f"Robust Average LOSO AUROC: {loso_mean:.4f} +/- {loso_std:.4f}")
 
