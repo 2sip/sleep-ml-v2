@@ -123,3 +123,19 @@ if __name__ == "__main__":
     print(f"Generalizable Model ({len(generalizable_cols)} feats) | Internal CV AUROC: {mean_auc:.4f}")
     loso_mean, loso_std = train_loso(X_norm[generalizable_cols], y, sites)
     print(f"Generalizable LOSO AUROC: {loso_mean:.4f} +/- {loso_std:.4f}")
+
+    # FINAL PRODUCTION STEP: Train on all data and save
+    print("\n" + "="*30 + "\nSAVING FINAL PRODUCTION MODEL\n" + "="*30)
+    import joblib
+    
+    final_model = HistGradientBoostingClassifier(random_state=42)
+    final_model.fit(X_norm[generalizable_cols], y)
+    
+    model_data = {
+        'model': final_model,
+        'features': generalizable_cols,
+        'normalization': 'site-wise-quantile'
+    }
+    joblib.dump(model_data, 'final_sleep_ci_model.joblib')
+    print("Model saved to 'final_sleep_ci_model.joblib'")
+    print(f"Deployment ready using {len(generalizable_cols)} robust biomarkers.")
