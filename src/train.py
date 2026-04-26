@@ -16,16 +16,13 @@ from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassif
 import argparse
 
 def train_baseline(X, y, groups):
-  """Trains Logistic Regression with L1 penalty and scaling."""
+  """Trains Logistic Regression with scaling."""
   cv = StratifiedGroupKFold(n_splits=5)
   scores = []
   for train_idx, val_idx in cv.split(X, y, groups):
     X_train, X_val = X.iloc[train_idx], X.iloc[val_idx]
     y_train, y_val = y.iloc[train_idx], y.iloc[val_idx]
-    model = Pipeline([
-      ('scaler', StandardScaler()),
-      ('clf', LogisticRegression(l1_ratio=1.0, solver='liblinear', max_iter=1000, random_state=42))
-    ])
+    model = Pipeline([('scaler', StandardScaler()), ('clf', LogisticRegression(l1_ratio=1.0, solver='liblinear', max_iter=1000, random_state=42))])
     model.fit(X_train, y_train)
     scores.append(roc_auc_score(y_val, model.predict_proba(X_val)[:, 1]))
   return np.mean(scores), np.std(scores)
@@ -52,10 +49,7 @@ def train_loso(X, y, sites):
     y_train, y_val = y.iloc[train_idx], y.iloc[val_idx]
     site_out = sites.iloc[val_idx].unique()[0]
     if len(np.unique(y_val)) < 2: continue
-    model = Pipeline([
-      ('scaler', StandardScaler()),
-      ('clf', LogisticRegression(l1_ratio=1.0, solver='liblinear', max_iter=1000, random_state=42))
-    ])
+    model = Pipeline([('scaler', StandardScaler()), ('clf', LogisticRegression(l1_ratio=1.0, solver='liblinear', max_iter=1000, random_state=42))])
     model.fit(X_train, y_train)
     auc = roc_auc_score(y_val, model.predict_proba(X_val)[:, 1])
     print(f"Held out Site: {site_out:10} | AUROC: {auc:.4f}")
@@ -72,24 +66,31 @@ def normalize_within_sites(X, sites):
     X_norm.loc[mask] = qt.fit_transform(X.loc[mask])
   return X_norm.fillna(0)
 
-def get_hospital_blind_features(X, sites, top_k=20):
-  """Identifies the top_k features that are LEAST predictive of the hospital ID."""
-  print(f"\nRanking features by Site-Blindness (Goal: find top {top_k} least-leaky)...")
-  scores = {}
+def discover_generalizable_biomarkers(X, y, sites):
+  """Finds features that predict CI on UNSEEN sites and have low leakage."""
+  print("\n" + "-"*30 + "\nGENERALIZABLE BIOMARKER DISCOVERY\n" + "-"*30)
+  results = []
+  logo = LeaveOneGroupOut()
+  chance_site = sites.value_counts(normalize=True).max()
+  
   for col in X.columns:
-    model = LogisticRegression(max_iter=200, solver='lbfgs')
-    # Accuracy of predicting site from this single feature
-    score = np.mean(cross_val_score(model, X[[col]], sites, cv=3))
-    scores[col] = score
-  
-  # Sort by score ascending (lowest accuracy = best/most blind)
-  sorted_scores = pd.Series(scores).sort_values(ascending=True)
-  blind_cols = sorted_scores.head(top_k).index.tolist()
-  
-  print(f"Selected top {top_k} most hospital-blind features.")
-  print("Least Leaky Features (Real biological signals):")
-  print(sorted_scores.head(10))
-  return blind_cols
+    loso_scores = []
+    for train_idx, val_idx in logo.split(X[[col]], y, sites):
+      if len(np.unique(y.iloc[val_idx])) < 2: continue
+      model = LogisticRegression(max_iter=100, solver='liblinear')
+      model.fit(X.iloc[train_idx][[col]], y.iloc[train_idx])
+      loso_scores.append(roc_auc_score(y.iloc[val_idx], model.predict_proba(X.iloc[val_idx][[col]])[:, 1]))
+    
+    avg_loso = np.mean(loso_scores) if loso_scores else 0.5
+    model_site = LogisticRegression(max_iter=100, solver='lbfgs')
+    site_acc = np.mean(cross_val_score(model_site, X[[col]], sites, cv=3))
+    results.append({'Feature': col, 'LOSO_AUC': avg_loso, 'Site_Accuracy': site_acc})
+    
+  df_res = pd.DataFrame(results).sort_values('LOSO_AUC', ascending=False)
+  robust_biomarkers = df_res[(df_res['LOSO_AUC'] > 0.51) & (df_res['Site_Accuracy'] <= chance_site + 0.05)]
+  print(f"\nTop 10 Generalizable Biomarkers (Work across sites, low leakage):")
+  print(robust_biomarkers.head(10))
+  return robust_biomarkers['Feature'].tolist()
 
 if __name__ == "__main__":
   parser = argparse.ArgumentParser()
@@ -100,10 +101,9 @@ if __name__ == "__main__":
   df = df.dropna(subset=['Cognitive_Impairment'])
   df['Cognitive_Impairment'] = df['Cognitive_Impairment'].map({'True': 1, 'False': 0, True: 1, False: 0, '1': 1, '0': 0, 1: 1, 0: 0})
   df = df.dropna(subset=['Cognitive_Impairment'])
-  df['Cognitive_Impairment'] = df['Cognitive_Impairment'].astype(int)
+  y = df['Cognitive_Impairment'].astype(int)
 
   drop_cols = ['Cognitive_Impairment', 'PatientID', 'SiteID', 'BDSPPatientID', 'BidsFolder', 'CreationTime', 'Last_Known_Visit_Date', 'SessionID']
-  y = df['Cognitive_Impairment']
   sites = df['SiteID']
   X = df.drop(columns=[c for c in drop_cols if c in df.columns])
   X = pd.get_dummies(X, columns=[c for c in ['Sex', 'Race', 'Ethnicity'] if c in X.columns], drop_first=True)
@@ -112,27 +112,14 @@ if __name__ == "__main__":
   X_norm = normalize_within_sites(X, sites)
   groups = df['PatientID']
 
-  # ADVERSARIAL PRUNING: Only keep the 30 most site-agnostic features
-  blind_cols = get_hospital_blind_features(X_norm, sites, top_k=30)
-  X_blind = X_norm[blind_cols]
-
-  # Evaluation Groups
-  robust_cols = [c for c in X_blind.columns if any(p in c for p in ['rel_power', 'slowing_ratio', '_SWA', '_SO', 'Age', 'RMSSD'])]
-
-  print("\n" + "="*30 + "\nFINAL ROBUST MODEL EVALUATION\n" + "="*30)
-  model_configs = {
-    "Full Model (Original)": X_norm.columns.tolist(),
-    "Blind Top-30 Model": X_blind.columns.tolist(),
-    "Blind Robust Biomarkers": robust_cols
-  }
+  # BIOMARKER DISCOVERY
+  generalizable_cols = discover_generalizable_biomarkers(X_norm, y, sites)
   
-  for name, cols in model_configs.items():
-    if not cols: continue
-    mean_auc, _ = train_gbdt(X_norm[cols], y, groups)
-    site_acc = np.mean(cross_val_score(HistGradientBoostingClassifier(random_state=42), X_norm[cols], sites, cv=3))
-    print(f"{name:25} | CI AUROC: {mean_auc:.4f} | Site Accuracy: {site_acc:.4f} ({len(cols)} feats)")
-
-  if robust_cols:
-    print("\nStress Testing Blind Robust Model (EEG + Age):")
-    loso_mean, loso_std = train_loso(X_blind[robust_cols], y, sites)
-    print(f"Blind LOSO AUROC: {loso_mean:.4f} +/- {loso_std:.4f}")
+  print("\n" + "="*30 + "\nFINAL GENERALIZABLE MODEL\n" + "="*30)
+  if not generalizable_cols:
+    print("CRITICAL: No features found that generalize across sites. Hospitals are too heterogeneous.")
+  else:
+    mean_auc, _ = train_gbdt(X_norm[generalizable_cols], y, groups)
+    print(f"Generalizable Model ({len(generalizable_cols)} feats) | Internal CV AUROC: {mean_auc:.4f}")
+    loso_mean, loso_std = train_loso(X_norm[generalizable_cols], y, sites)
+    print(f"Generalizable LOSO AUROC: {loso_mean:.4f} +/- {loso_std:.4f}")
