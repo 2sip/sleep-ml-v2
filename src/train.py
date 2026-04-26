@@ -10,9 +10,9 @@ import numpy as np
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import GroupKFold, StratifiedGroupKFold, LeaveOneGroupOut, cross_val_score
 from sklearn.metrics import roc_auc_score
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import StandardScaler, QuantileTransformer
 from sklearn.pipeline import Pipeline
-from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
 import argparse
 
 def train_baseline(X, y, groups):
@@ -77,27 +77,28 @@ def train_loso(X, y, sites):
   return np.mean(scores), np.std(scores)
 
 def check_site_leakage(X, sites):
-  """Checks if features can predict the site (Domain Leakage)."""
+  """Checks if features can predict the site and identifies top leakers."""
   print("\n" + "-"*30 + "\nSITE PREDICTABILITY CHECK\n" + "-"*30)
   model = HistGradientBoostingClassifier(random_state=42)
   scores = cross_val_score(model, X, sites, cv=3)
   print(f"Site Prediction Accuracy: {np.mean(scores):.4f} (Chance: {1/len(np.unique(sites)):.4f})")
-
-from sklearn.preprocessing import StandardScaler, QuantileTransformer
+  
+  rf = RandomForestClassifier(n_estimators=100, random_state=42)
+  rf.fit(X, sites)
+  importances = pd.Series(rf.feature_importances_, index=X.columns).sort_values(ascending=False)
+  print("\nTop 10 Site-Leaking Features (Hospital Signatures):")
+  print(importances.head(10))
+  return importances.index[:20].tolist()
 
 def normalize_within_sites(X, sites):
   """Performs Quantile Normalization independently for each site."""
   X_norm = X.copy().astype(float)
   for site in sites.unique():
     mask = (sites == site)
-    if mask.sum() < 10: # Skip sites with too few samples
-      continue
-    
+    if mask.sum() < 10: continue
     site_data = X.loc[mask].astype(float)
-    # QuantileTransformer forces the data into a Normal distribution
     qt = QuantileTransformer(output_distribution='normal', n_quantiles=min(len(site_data), 100), random_state=42)
     X_norm.loc[mask] = qt.fit_transform(site_data)
-    
   return X_norm.fillna(0)
 
 if __name__ == "__main__":
@@ -120,57 +121,39 @@ if __name__ == "__main__":
   sites = df['SiteID']
   X = df.drop(columns=[c for c in drop_cols if c in df.columns])
   X = pd.get_dummies(X, columns=[c for c in ['Sex', 'Race', 'Ethnicity'] if c in X.columns], drop_first=True)
-  
-  # Crucial: cast to float BEFORE normalization
   X = X.select_dtypes(include=[np.number]).fillna(0).astype(float)
   
-  print(f"Applying Site-Wise Normalization to {len(df)} samples...")
   X_norm = normalize_within_sites(X, sites)
   
-  # SITE AGNOSTIC FILTER: Drop features that have 0 variance in ANY site
-  # These are usually missing channels that act as Site IDs
   cols_to_drop = []
   for site in sites.unique():
     site_vars = X.loc[sites == site].std()
     cols_to_drop.extend(site_vars[site_vars == 0].index.tolist())
   
-  cols_to_drop = list(set(cols_to_drop))
-  print(f"Dropping {len(cols_to_drop)} site-specific constant features (Signatures).")
-  X_norm = X_norm.drop(columns=cols_to_drop)
-  
-  # Check Label Balance per Site
-  print("\nLabel Balance per Site:")
-  for site in sites.unique():
-    count = y[sites == site].value_counts(normalize=True).to_dict()
-    print(f"Site {site}: {count}")
-
+  X_norm = X_norm.drop(columns=list(set(cols_to_drop)))
   groups = df['PatientID']
 
   psg_cols = [c for c in X_norm.columns if any(p in c for p in ['rel_power', 'slowing_ratio', 'SPO2_', 'RESP_', 'ECG_'])]
-
   caisr_cols = [c for c in X_norm.columns if any(p in c for p in ['caisr', 'TST', 'Efficiency', 'Index', 'AHI', 'pct_'])]
   demo_cols = [c for c in X_norm.columns if c not in psg_cols and c not in caisr_cols]
-  age_cols = [c for c in demo_cols if 'Age' in c]
-  bmi_cols = [c for c in demo_cols if 'BMI' in c]
-
-  ablations = {
-    "Full Model (Norm)": X_norm.columns.tolist(),
-    "PSG Only (Norm)": psg_cols,
-    "Demographics Only (Norm)": demo_cols,
-    "Age Only (Norm)": age_cols,
-    "BMI Only (Norm)": bmi_cols,
-    "PSG + Age (Norm)": psg_cols + age_cols,
-  }
 
   print("\n" + "="*30 + "\nABLATION STUDY (SITE-NORMALIZED)\n" + "="*30)
-  for name, cols in ablations.items():
-    if not cols: continue
+  for name, cols in {"Full": X_norm.columns.tolist(), "PSG": psg_cols, "Demo": demo_cols}.items():
     mean, std = train_gbdt(X_norm[cols], y, groups)
-    print(f"{name:25} | AUROC: {mean:.4f} +/- {std:.4f}")
+    print(f"{name:10} | AUROC: {mean:.4f} +/- {std:.4f}")
 
   lr_mean, lr_std = train_baseline(X_norm, y, groups)
   print(f"\nBaseline LR AUROC: {lr_mean:.4f} +/- {lr_std:.4f}")
 
   loso_mean, loso_std = train_loso(X_norm, y, sites)
   print(f"\nAverage LOSO AUROC: {loso_mean:.4f} +/- {loso_std:.4f}")
-  check_site_leakage(X_norm, sites)
+  
+  leakers = check_site_leakage(X_norm, sites)
+  
+  print("\n" + "-"*30 + "\nRE-RUNNING FULL MODEL WITHOUT TOP 20 SITE LEAKERS\n" + "-"*30)
+  X_blind = X_norm.drop(columns=leakers)
+  blind_mean, blind_std = train_gbdt(X_blind, y, groups)
+  print(f"Site-Blind Model AUROC: {blind_mean:.4f} +/- {blind_std:.4f}")
+  
+  loso_blind_mean, loso_blind_std = train_loso(X_blind, y, sites)
+  print(f"Site-Blind LOSO AUROC: {loso_blind_mean:.4f} +/- {loso_blind_std:.4f}")
