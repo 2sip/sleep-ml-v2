@@ -114,12 +114,20 @@ if __name__ == "__main__":
   robust_cols = [c for c in X_blind.columns if any(p in c for p in ['rel_power', 'slowing_ratio', '_SWA', '_SO', 'Age', 'RMSSD'])]
 
   print("\n" + "="*30 + "\nFINAL ROBUST MODEL EVALUATION\n" + "="*30)
+  if not robust_cols:
+    print("WARNING: All robust biomarkers were pruned as site-snitches! Relaxing threshold or check features.")
+  
   for name, cols in {"Full Model (Original)": X_norm.columns.tolist(), "Blind Robust Model": robust_cols}.items():
-    if not cols: continue
+    if not cols: 
+      print(f"{name:25} | Skipping (No features remaining)")
+      continue
     mean_auc, _ = train_gbdt(X_norm[cols], y, groups)
     site_acc = np.mean(cross_val_score(HistGradientBoostingClassifier(random_state=42), X_norm[cols], sites, cv=3))
     print(f"{name:25} | CI AUROC: {mean_auc:.4f} | Site Accuracy: {site_acc:.4f} ({len(cols)} feats)")
 
-  print("\nStress Testing Blind Robust Model (EEG + Age):")
-  loso_mean, loso_std = train_loso(X_blind[robust_cols], y, sites)
-  print(f"Blind LOSO AUROC: {loso_mean:.4f} +/- {loso_std:.4f}")
+  if robust_cols:
+    print("\nStress Testing Blind Robust Model (EEG + Age):")
+    loso_mean, loso_std = train_loso(X_blind[robust_cols], y, sites)
+    print(f"Blind LOSO AUROC: {loso_mean:.4f} +/- {loso_std:.4f}")
+  else:
+    print("\nCannot run LOSO: No features remain in the Blind Robust Model.")
