@@ -68,7 +68,7 @@ def extract_spo2_features(data, sfreq, ch_names):
   return features
 
 def extract_resp_features(data, sfreq, ch_names):
-  """Extracts basic Respiratory features from Thorax/Abdomen/Airflow."""
+  """Extracts basic Respiratory features and variability."""
   features = {}
   resp_channels = ['RESP_THORAX', 'RESP_ABDOMEN', 'RESP_AIRFLOW']
   for resp_ch in resp_channels:
@@ -76,11 +76,21 @@ def extract_resp_features(data, sfreq, ch_names):
     if idx is not None:
       signal = data[idx]
       features[f'{resp_ch}_variance'] = np.var(signal)
-      f, psd = welch(signal, sfreq, nperseg=int(sfreq * 60))
-      valid_f_idx = (f >= 0.05) & (f <= 0.5)
-      if np.sum(valid_f_idx) > 0:
-        peak_freq = f[valid_f_idx][np.argmax(psd[valid_f_idx])]
-        features[f'{resp_ch}_rate_hz'] = peak_freq
+      
+      # RRV: Track instantaneous rate over time using sliding window
+      win_size = int(sfreq * 60) # 1 min window
+      rates = []
+      for start in range(0, len(signal) - win_size, win_size // 2):
+        window = signal[start:start+win_size]
+        f, psd = welch(window, sfreq)
+        valid_f_idx = (f >= 0.1) & (f <= 0.4)
+        if np.sum(valid_f_idx) > 0:
+          rates.append(f[valid_f_idx][np.argmax(psd[valid_f_idx])])
+      
+      if rates:
+        features[f'{resp_ch}_rate_mean'] = np.mean(rates)
+        features[f'{resp_ch}_rate_std'] = np.std(rates)
+        features[f'{resp_ch}_rate_cv'] = np.std(rates) / np.mean(rates) if np.mean(rates) > 0 else 0
   return features
 
 def extract_hrv_features(data, sfreq, ch_names):
@@ -121,6 +131,13 @@ def extract_stage_specific_eeg(data, physio_sfreq, ch_names, caisr_data, caisr_s
       f, psd = welch(signal[n3_mask], physio_sfreq, nperseg=int(physio_sfreq * 30))
       features[f'{ch_name}_N3_SWA'] = np.sum(psd[(f >= 0.5) & (f <= 4)])
       features[f'{ch_name}_N3_SO'] = np.sum(psd[(f >= 0.1) & (f <= 1.0)])
+      
+    # 2. Spindles in N2 (Stage 2) - 12-15 Hz
+    n2_mask = (stages_up == 2)
+    if np.sum(n2_mask) > physio_sfreq * 60:
+      f, psd = welch(signal[n2_mask], physio_sfreq, nperseg=int(physio_sfreq * 30))
+      sigma_power = np.sum(psd[(f >= 12) & (f <= 15)])
+      features[f'{ch_name}_N2_Spindle_Power'] = sigma_power
       
     # Slowing Ratio in Wake (Stage 0)
     wake_mask = (stages_up == 0)
