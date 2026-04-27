@@ -1,10 +1,11 @@
-mne
 numpy
-pandas
 scipy
+pandas
+mne
 scikit-learn
-lightgbm
-torch
+joblib
+tqdm
+edfio
 pyarrow
 matplotlib
 shap
