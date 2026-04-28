@@ -5,3 +5,7 @@ __pycache__/
 data/
 cache/
 features.csv
+model_*/
+predictions_*/
+*.csv
+*.npy
