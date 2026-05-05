@@ -10,3 +10,5 @@ pyarrow
 matplotlib
 shap
 pytest
+torch
+torchvision

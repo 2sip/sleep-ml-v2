@@ -9,3 +9,6 @@ model_*/
 predictions_*/
 *.csv
 *.npy
+DNN_DESIGN_OPTIONS.md
+HYBRID_IMPLEMENTATION_PLAN.md
+plans/
