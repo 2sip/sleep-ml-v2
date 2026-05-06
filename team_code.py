@@ -3,10 +3,9 @@ MIT License
 
 Copyright (c) 2026
 
-Team Code for PhysioNet Challenge 2026: Screening for Cognitive Impairment.
-Brain-Age Index (BAI) Breakthrough Pipeline.
-Fuses high-performance Phase V markers (SWA Decay, Arousal Index) with the 
-JAMA-anchored Brain-Age Gap residual for hardware-invariant screening.
+Final Integration: Deep Expert Fusion (Hybrid DNN + GBDT)
+Conforms to PhysioNet Challenge 2026 calling requirements.
+Includes a High-Speed Shuffled Segment Cache for efficient training.
 """
 
 import os
@@ -14,18 +13,20 @@ import joblib
 import numpy as np
 import pandas as pd
 import mne
+import torch
 from scipy.signal import butter, filtfilt, iirnotch, welch, resample, find_peaks
-from scipy.stats import entropy
 from sklearn.linear_model import LogisticRegression, Ridge
-from sklearn.model_selection import LeaveOneGroupOut, cross_val_score
-from sklearn.metrics import roc_auc_score
+from sklearn.model_selection import LeaveOneGroupOut
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.preprocessing import QuantileTransformer
 from tqdm import tqdm
 
 from helper_code import *
+from src.deep_dataset import SleepDeepDataset
+from src.deep_models import HybridFusionClassifier
+from src.train_hybrid import train_hybrid_model
 
-# --- Preprocessing ---
+# --- Handcrafted Feature Extraction (v19 Baseline) ---
 
 def apply_clinical_filters(data, sfreq, ch_type):
     for freq in [50, 60]:
@@ -45,7 +46,7 @@ def apply_clinical_filters(data, sfreq, ch_type):
 def get_canonical_data(raw):
     canonical_map = {
         'F3-M2': ['F3-M2', 'F3:M2', 'F3/M2', 'F3-A2', 'F3:A2', 'F3-REF', 'F3:REF'],
-        'F4-M1': ['F4-M1', 'F4:M1', 'F4/M1', 'F4-A1', 'F4:A1', 'F4-REF', 'F4:REF'],
+        'F4-M1': ['F4-M1', 'F4:M1', 'F4/M1', 'F4-A1', 'F4-A1', 'F4-REF', 'F4:REF'],
         'C3-M2': ['C3-M2', 'C3:M2', 'C3/M2', 'C3-A2', 'C3:A2', 'C3-REF', 'C3:REF'],
         'C4-M1': ['C4-M1', 'C4:M1', 'C4/M1', 'C4-A1', 'C4-A1', 'C4-REF', 'C4:REF'],
         'O1-M2': ['O1-M2', 'O1:M2', 'O1/M2', 'O1-A2', 'O1:A2', 'O1-REF', 'O1:REF'],
@@ -80,29 +81,20 @@ def get_canonical_data(raw):
     if not data_list: return None, []
     return np.concatenate(data_list, axis=0), found_names
 
-# --- Helper Biomarkers ---
-
-def detect_spindles(sig, sfreq):
-    b, a = butter(4, [12, 15], btype='bandpass', fs=sfreq)
-    filt_sig = filtfilt(b, a, sig)
-    win_len = int(sfreq * 0.3)
-    rms = np.sqrt(np.convolve(filt_sig**2, np.ones(win_len)/win_len, mode='same'))
-    threshold = np.mean(rms) + 1.5 * np.std(rms)
-    peaks, _ = find_peaks(rms, height=threshold, distance=int(sfreq * 0.5))
-    duration_min = len(sig) / (sfreq * 60)
-    return len(peaks) / duration_min if duration_min > 0 else 0
-
-def compute_swa_decay(sig, sfreq):
-    """Measures how much Delta power drops from start to end of night."""
-    q = len(sig) // 4
-    if q < sfreq * 60: return 0
-    f_s, p_s = welch(sig[:q], sfreq, nperseg=int(sfreq*30))
-    f_e, p_e = welch(sig[3*q:], sfreq, nperseg=int(sfreq*30))
-    s_start = np.sum(p_s[(f_s >= 0.5) & (f_s <= 4)])
-    s_end = np.sum(p_e[(f_e >= 0.5) & (f_e <= 4)])
-    return s_end / s_start if s_start > 0 else 0
-
-# --- Feature Extraction ---
+def extract_caisr_metrics(algo_data, sfreq=2.0):
+    if not algo_data: return {}
+    features = {}
+    if 'stage_caisr' in algo_data:
+        stages = np.round(algo_data['stage_caisr']).astype(int)
+        duration_hrs = len(stages) / (sfreq * 3600)
+        valid = stages[stages != 9]
+        if len(valid) > 1:
+            features['Transitions_Per_Hour'] = np.sum(np.diff(valid) != 0) / duration_hrs
+    if 'arousal_caisr' in algo_data:
+        features['Arousal_Index'] = np.sum(np.diff((algo_data['arousal_caisr'] > 0).astype(int)) > 0) / (len(algo_data['arousal_caisr']) / (sfreq * 3600))
+    for col in [c for c in algo_data.keys() if 'caisr_prob' in c]:
+        features[f'std_{col}'] = np.std(algo_data[col])
+    return features
 
 def extract_features_from_signals(data, sfreq, ch_names, algo_data=None):
     features = {}
@@ -116,7 +108,6 @@ def extract_features_from_signals(data, sfreq, ch_names, algo_data=None):
         min_len = min(data.shape[1], len(stages_up))
         data_adj, stages_up = data[:, :min_len], stages_up[:min_len]
     else: data_adj = data
-
     eeg_canonical = ['F3-M2', 'F4-M1', 'C3-M2', 'C4-M1', 'O1-M2', 'O2-M1']
     for i, ch_name in enumerate(ch_names):
         sig = data_adj[i]
@@ -126,57 +117,34 @@ def extract_features_from_signals(data, sfreq, ch_names, algo_data=None):
             if tp > 0:
                 for b, (low, high) in eeg_bands.items():
                     features[f'{ch_name}_{b}_rel_power'] = np.sum(psd[(f >= low) & (f <= high)]) / tp
-                features[f'{ch_name}_slowing'] = np.sum(psd[(f >= 0.5) & (f <= 8)]) / np.sum(psd[(f >= 8) & (f <= 30)])
-            
-            if stages_up is not None:
-                n2_mask, rem_mask = (stages_up == 2), (stages_up == 4)
-                if np.sum(n2_mask) > sfreq * 60:
-                    features[f'{ch_name}_N2_Spindle_Density'] = detect_spindles(sig[n2_mask], sfreq)
-                if np.sum(rem_mask) > sfreq * 60:
-                    f_rem, p_rem = welch(sig[rem_mask], sfreq, nperseg=int(sfreq * 30))
-                    features[f'{ch_name}_REM_T/A'] = np.sum(p_rem[(f_rem >= 4) & (f_rem <= 8)]) / np.sum(p_rem[(f_rem >= 8) & (f_rem <= 13)]) if np.sum(p_rem[(f_rem >= 8) & (f_rem <= 13)]) > 0 else 0
-            
-            if ch_name == 'O1-M2':
-                features['O1-M2_SWA_decay_ratio'] = compute_swa_decay(sig, sfreq)
+                slow_den = np.sum(psd[(f >= 8) & (f <= 30)]); features[f"{ch_name}_slowing"] = np.sum(psd[(f >= 0.5) & (f <= 8)]) / slow_den if slow_den > 0 else 0
         elif 'SPO2' in ch_name: features['SPO2_mean'] = np.nanmean(sig)
     return features
 
-def extract_caisr_metrics(algo_data, sfreq=2.0):
-    if not algo_data: return {}
-    features = {}
-    if 'stage_caisr' in algo_data:
-        stages = np.round(algo_data['stage_caisr']).astype(int)
-        duration_hrs = len(stages) / (sfreq * 3600)
-        valid = stages[stages != 9]
-        if len(valid) > 1:
-            features['Transitions_Per_Hour'] = np.sum(np.diff(valid) != 0) / duration_hrs
-    if 'arousal_caisr' in algo_data:
-        # Phase V: Arousal Index
-        features['Arousal_Index'] = np.sum(np.diff((algo_data['arousal_caisr'] > 0).astype(int)) > 0) / (len(algo_data['arousal_caisr']) / (sfreq * 3600))
-    for col in [c for c in algo_data.keys() if 'caisr_prob' in c]:
-        # Phase V: Prob Stats
-        features[f'std_{col}'] = np.std(algo_data[col])
-    return features
-
-# --- Training & Running ---
+# --- Training Orchestration ---
 
 def train_model(data_folder, model_folder, verbose):
     patient_data_file = os.path.join(data_folder, DEMOGRAPHICS_FILE)
     patients = find_patients(patient_data_file)
-    X_list, y_list, site_list, age_list = [], [], [], []
-    for record in tqdm(patients, desc="Extracting Robust Biomarkers", disable=not verbose):
+    X_list, y_list = [], []
+    
+    # Hidden Cache Setup
+    cache_dir = os.path.join(model_folder, 'signal_cache')
+    os.makedirs(cache_dir, exist_ok=True)
+    
+    for record in tqdm(patients, desc="Extracting Handcrafted Expert Features & Caching Segments", disable=not verbose):
         p_id, s_id, ses_id = record[HEADERS['bids_folder']], record[HEADERS['site_id']], record[HEADERS['session_id']]
         label = load_diagnoses(patient_data_file, p_id)
         if label not in [0, 1]: continue
-        demo = load_demographics(patient_data_file, p_id, ses_id)
-        current_age = load_age(demo)
-        feats = {}
+        
+        feats = {'BDSPPatientID': p_id, 'SiteID': s_id, 'SessionID': ses_id, 'label': label}
         algo_data = None
         a_file = os.path.join(data_folder, ALGORITHMIC_ANNOTATIONS_SUBFOLDER, s_id, f"{p_id}_ses-{ses_id}_caisr_annotations.edf")
         if os.path.exists(a_file):
             a_sig, a_fs_dict = load_signal_data(a_file)
             feats.update(extract_caisr_metrics(a_sig, list(a_fs_dict.values())[0] if a_fs_dict else 2.0))
             algo_data = a_sig
+            
         p_file = os.path.join(data_folder, PHYSIOLOGICAL_DATA_SUBFOLDER, s_id, f"{p_id}_ses-{ses_id}.edf")
         if os.path.exists(p_file):
             raw_sigs, fs_dict = load_signal_data(p_file)
@@ -189,76 +157,73 @@ def train_model(data_folder, model_folder, verbose):
                 raw = mne.io.RawArray(np.array([s[:min_l] for s in std_sigs]), mne.create_info(std_names, 100, 'eeg'), verbose=False)
                 c_data, c_names = get_canonical_data(raw)
                 if c_data is not None:
-                    for j in range(len(c_names)): c_data[j] = apply_clinical_filters(c_data[j], 100, 'EEG' if 'M' in c_names[j] else 'RESP')
+                    for j in range(len(c_names)): 
+                        c_data[j] = apply_clinical_filters(c_data[j], 100, 'EEG' if 'M' in c_names[j] else 'RESP')
                     feats.update(extract_features_from_signals(c_data, 100, c_names, algo_data=algo_data))
-        X_list.append(feats); y_list.append(label); site_list.append(s_id); age_list.append(current_age)
-    
-    df, y, sites, ages = pd.DataFrame(X_list).fillna(0), np.array(y_list), pd.Series(site_list), np.array(age_list)
-    X_norm = df.copy().astype(float)
-    site_transformers = {}
-    for s in sites.unique():
-        mask = (sites == s)
-        if mask.sum() >= 10:
-            qt = QuantileTransformer(output_distribution='normal', n_quantiles=min(mask.sum(), 100), random_state=42)
-            X_norm.loc[mask] = qt.fit_transform(df.loc[mask]); site_transformers[s] = qt
-    global_qt = QuantileTransformer(output_distribution='normal', n_quantiles=min(len(df), 100), random_state=42).fit(df)
-    
-    logo, robust = LeaveOneGroupOut(), []
-    if len(sites.unique()) > 1:
-        for tr, val in logo.split(X_norm, y, sites):
-            site_out = sites.iloc[val].unique()[0]
-            if len(np.unique(y[val])) < 2: continue
-            X_tr, age_tr = X_norm.iloc[tr], ages[tr]
-            X_val, age_val = X_norm.iloc[val], ages[val]
-            
-            # Brain-Age Model (JAMA Sun et al.)
-            # Predict age from spectral ratios
-            age_feats = [c for c in X_tr.columns if 'rel_power' in c or 'slowing' in c]
-            age_reg = Ridge(alpha=10.0).fit(X_tr[age_feats], age_tr)
-            
-            # Calculate Centered BAI Breakthrough Feature
-            bai_tr = age_tr - age_reg.predict(X_tr[age_feats])
-            bai_val = age_val - age_reg.predict(X_val[age_feats])
-            
-            # Add to fold features
-            X_tr_f, X_val_f = X_tr.copy(), X_val.copy()
-            X_tr_f['BAI'], X_val_f['BAI'] = bai_tr, bai_val
-            
-            # For discovery, we check if BAI + Phase V features work
-            for c in X_tr_f.columns:
-                if c not in robust:
-                    scores = []
-                    for t2, v2 in logo.split(X_tr_f[[c]], y[tr], sites.iloc[tr]):
-                         m = LogisticRegression(solver='liblinear').fit(X_tr_f.iloc[t2][[c]], y[tr][t2])
-                         scores.append(roc_auc_score(y[tr][v2], m.predict_proba(X_tr_f.iloc[v2][[c]])[:, 1]))
-                    if np.mean(scores) > 0.51: robust.append(c)
+                    
+                    # POPULATE SHUFFLE CACHE: 20 random 30s segments
+                    bus_data = np.zeros((13, c_data.shape[1]))
+                    for i, name in enumerate(c_names):
+                        slot = SleepDeepDataset.CANONICAL_SLOTS.get(name.split('-')[0])
+                        if slot is not None: bus_data[slot] = c_data[i]
+                    
+                    segments = []
+                    for _ in range(20):
+                        if bus_data.shape[1] > 3000:
+                            start = np.random.randint(0, bus_data.shape[1] - 3000)
+                            segments.append(bus_data[:, start:start+3000])
+                        else:
+                            segments.append(np.pad(bus_data, ((0, 0), (0, 3000 - bus_data.shape[1])), mode='constant'))
+                    np.save(os.path.join(cache_dir, f"{p_id}.npy"), np.array(segments).astype(np.float32))
 
-    final_cols = robust if robust else X_norm.columns.tolist()
-    # Ensure BAI is kept
-    if 'BAI' not in final_cols: final_cols.append('BAI')
+        X_list.append(feats); y_list.append(label)
     
-    # Train Global Brain Age model to use in inference
-    final_age_feats = [c for c in df.columns if 'rel_power' in c or 'slowing' in c]
-    global_age_reg = Ridge(alpha=10.0).fit(X_norm[final_age_feats], ages)
-    X_norm['BAI'] = ages - global_age_reg.predict(X_norm[final_age_feats])
+    df_full = pd.DataFrame(X_list).fillna(0)
+    feat_cols = [c for c in df_full.columns if c not in ['BDSPPatientID', 'SiteID', 'SessionID', 'label']]
+    clf_gbdt = HistGradientBoostingClassifier(random_state=42).fit(df_full[feat_cols], np.array(y_list))
     
-    clf = HistGradientBoostingClassifier(random_state=42).fit(X_norm[final_cols], y)
-    os.makedirs(model_folder, exist_ok=True)
-    save_model(model_folder, {'model': clf, 'age_reg': global_age_reg, 'age_feats': final_age_feats, 'features': final_cols, 'all_features': df.columns.tolist(), 'transformers': site_transformers, 'global_transformer': global_qt})
+    temp_feat_file = os.path.join(model_folder, 'temp_features.csv')
+    df_full.to_csv(temp_feat_file, index=False)
+    
+    # High-Speed DNN Training
+    train_hybrid_model(
+        data_folder=os.path.join(data_folder, PHYSIOLOGICAL_DATA_SUBFOLDER),
+        model_folder=model_folder,
+        demographics_file=patient_data_file,
+        feature_file=temp_feat_file,
+        cache_folder=cache_dir,
+        epochs=30, # Faster loading allows more epochs
+        verbose=verbose
+    )
+    
+    if os.path.exists(temp_feat_file): os.remove(temp_feat_file)
+    # Clean up signal cache to save disk space for submission
+    import shutil
+    shutil.rmtree(cache_dir)
+    
+    joblib.dump({'gbdt': clf_gbdt, 'feature_names': feat_cols}, os.path.join(model_folder, 'gbdt_baseline.sav'))
 
-def load_model(model_folder, verbose): return joblib.load(os.path.join(model_folder, 'model.sav'))
+def load_model(model_folder, verbose):
+    gbdt_data = joblib.load(os.path.join(model_folder, 'gbdt_baseline.sav'))
+    hybrid_path = os.path.join(model_folder, 'hybrid_model.pt')
+    device = torch.device("mps") if torch.backends.mps.is_available() else torch.device("cpu")
+    hybrid_meta = torch.load(hybrid_path, map_location=device, weights_only=False)
+    model = HybridFusionClassifier(hybrid_meta['n_channels'], hybrid_meta['n_handcrafted'], hybrid_meta['n_sites'])
+    model.load_state_dict(hybrid_meta['model_state_dict'])
+    model.eval()
+    return {'hybrid': model, 'gbdt': gbdt_data['gbdt'], 'feature_names': gbdt_data['feature_names'], 'site_map': hybrid_meta['site_map']}
 
-def run_model(model_data, record, data_folder, verbose):
-    clf, age_reg, age_feats, robust_features, all_feature_names, site_transformers, global_qt = model_data['model'], model_data['age_reg'], model_data['age_feats'], model_data['features'], model_data['all_features'], model_data['transformers'], model_data['global_transformer']
+def run_model(model_dict, record, data_folder, verbose):
+    hybrid, gbdt, feat_names = model_dict['hybrid'], model_dict['gbdt'], model_dict['feature_names']
     p_id, s_id, ses_id = record[HEADERS['bids_folder']], record[HEADERS['site_id']], record[HEADERS['session_id']]
-    demo = load_demographics(os.path.join(data_folder, DEMOGRAPHICS_FILE), p_id, ses_id)
-    actual_age = load_age(demo)
     feats = {}
     a_file = os.path.join(data_folder, ALGORITHMIC_ANNOTATIONS_SUBFOLDER, s_id, f"{p_id}_ses-{ses_id}_caisr_annotations.edf")
-    a_dict = None
+    algo_data = None
     if os.path.exists(a_file):
-        a_dict, _ = load_signal_data(a_file); feats.update(extract_caisr_metrics(a_dict))
+        a_sig, _ = load_signal_data(a_file); feats.update(extract_caisr_metrics(a_sig)); algo_data = a_sig
+        
     p_file = os.path.join(data_folder, PHYSIOLOGICAL_DATA_SUBFOLDER, s_id, f"{p_id}_ses-{ses_id}.edf")
+    raw_signal_tensor = torch.zeros((13, 3000))
     if os.path.exists(p_file):
         raw_sigs, fs_dict = load_signal_data(p_file)
         std_sigs, std_names = [], []
@@ -270,19 +235,24 @@ def run_model(model_data, record, data_folder, verbose):
             raw = mne.io.RawArray(np.array([s[:min_l] for s in std_sigs]), mne.create_info(std_names, 100, 'eeg'), verbose=False)
             c_data, c_names = get_canonical_data(raw)
             if c_data is not None:
-                for j in range(len(c_names)): c_data[j] = apply_clinical_filters(c_data[j], 100, 'EEG' if 'M' in c_names[j] else 'RESP')
-                feats.update(extract_features_from_signals(c_data, 100, c_names, algo_data=a_dict))
-    
-    full_df = pd.DataFrame([feats]).reindex(columns=all_feature_names, fill_value=0)
-    if s_id in site_transformers: X_norm = site_transformers[s_id].transform(full_df)
-    else: X_norm = global_qt.transform(full_df)
-    X_norm_df = pd.DataFrame(X_norm, columns=all_feature_names)
-    
-    # Calculate inference BAI
-    X_norm_df['BAI'] = actual_age - age_reg.predict(X_norm_df[age_feats])
-    
-    X_final = X_norm_df.reindex(columns=robust_features, fill_value=0)
-    prob = clf.predict_proba(X_final)[0][1]
-    return bool(prob >= 0.5), float(prob)
+                for j in range(len(c_names)): 
+                    c_data[j] = apply_clinical_filters(c_data[j], 100, 'EEG' if 'M' in c_names[j] else 'RESP')
+                feats.update(extract_features_from_signals(c_data, 100, c_names, algo_data=algo_data))
+                bus_data = np.zeros((13, 3000))
+                for i, name in enumerate(c_names):
+                    slot = SleepDeepDataset.CANONICAL_SLOTS.get(name.split('-')[0])
+                    if slot is not None: bus_data[slot] = c_data[i, :3000] if c_data.shape[1] >= 3000 else np.pad(c_data[i], (0, 3000-c_data.shape[1]))
+                bus_data = np.nan_to_num(bus_data, nan=0.0)
+                std_val = np.std(bus_data); bus_data = (bus_data - np.mean(bus_data)) / std_val if std_val > 1e-6 else bus_data - np.mean(bus_data)
+                raw_signal_tensor = torch.tensor(bus_data, dtype=torch.float32)
 
-def save_model(model_folder, model_dict): joblib.dump(model_dict, os.path.join(model_folder, 'model.sav'))
+    feat_vector = pd.DataFrame([feats]).reindex(columns=feat_names, fill_value=0).fillna(0).values
+    feat_vector = np.nan_to_num(feat_vector, nan=0.0, posinf=1e6, neginf=-1e6).astype(np.float32)
+    device = next(hybrid.parameters()).device
+    with torch.no_grad():
+        feat_tensor = torch.clamp(torch.tensor(feat_vector), -1e6, 1e6).to(device)
+        ci_logit, _ = hybrid(raw_signal_tensor.unsqueeze(0).to(device), feat_tensor)
+        prob_hybrid = torch.sigmoid(ci_logit).item()
+    prob_gbdt = gbdt.predict_proba(feat_vector)[0][1]
+    final_prob = 0.7 * prob_hybrid + 0.3 * prob_gbdt
+    return bool(final_prob >= 0.5), float(final_prob)
