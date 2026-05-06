@@ -4,8 +4,7 @@ MIT License
 Copyright (c) 2026
 
 Custom PyTorch Dataset for Deep Expert Fusion.
-Handles lazy-loading of EDF files, Canonical Slotting (Physiological Bus),
-and integration with handcrafted features.
+Supports high-speed training via a Shuffled Segment Cache.
 """
 
 import os
@@ -24,8 +23,10 @@ class SleepDeepDataset(Dataset):
         'ECG': 12
     }
     
-    def __init__(self, data_folder, demographics_file, feature_file=None, transform=None, target_fs=100, epoch_sec=30):
+    def __init__(self, data_folder, demographics_file, feature_file=None, cache_folder=None, 
+                 target_fs=100, epoch_sec=30):
         self.data_folder = data_folder
+        self.cache_folder = cache_folder
         self.demographics = pd.read_csv(demographics_file)
         self.demographics = self.demographics[self.demographics['Cognitive_Impairment'].isin([0, 1])].reset_index(drop=True)
         
@@ -35,10 +36,8 @@ class SleepDeepDataset(Dataset):
             id_col = 'BDSPPatientID' if 'BDSPPatientID' in self.feature_df.columns else 'PatientID'
             self.feature_df = self.feature_df.set_index(id_col)
             self.feature_df = self.feature_df.select_dtypes(include=[np.number]).drop(columns=["label", "Cognitive_Impairment", "SessionID"], errors="ignore")
-            # Cap extreme values
             self.feature_df = self.feature_df.clip(lower=-1e6, upper=1e6)
             
-        self.transform = transform
         self.target_fs = target_fs
         self.epoch_len = int(target_fs * epoch_sec)
         self.site_map = {site: i for i, site in enumerate(self.demographics['SiteID'].unique())}
@@ -75,8 +74,21 @@ class SleepDeepDataset(Dataset):
 
     def __getitem__(self, idx):
         patient_info = self.demographics.iloc[idx]
-        p_id, s_id, ses_id = patient_info['BDSPPatientID'], patient_info['SiteID'], patient_info['SessionID']
+        p_id, s_id = patient_info['BDSPPatientID'], patient_info['SiteID']
+        
+        # 1. Try to load from Cache first (Shuffled Segment Cache)
+        if self.cache_folder:
+            cache_path = os.path.join(self.cache_folder, f"{p_id}.npy")
+            if os.path.exists(cache_path):
+                # Load pre-processed segments (N, Channels, Time)
+                segments = np.load(cache_path)
+                # Pick one random segment
+                epoch = segments[np.random.randint(len(segments))]
+                return self._package_sample(epoch, patient_info, p_id, s_id)
+
+        # 2. Fallback to Raw EDF (slow)
         try:
+            ses_id = patient_info['SessionID']
             edf_path = os.path.join(self.data_folder, s_id, f"{p_id}_ses-{ses_id}.edf")
             if not os.path.exists(edf_path):
                 edf_path = os.path.join(self.data_folder, s_id, f"{p_id}.edf")
@@ -89,27 +101,27 @@ class SleepDeepDataset(Dataset):
                 epoch = bus_data[:, start:start+self.epoch_len]
             else:
                 epoch = np.pad(bus_data, ((0, 0), (0, self.epoch_len - total_samples)), mode='constant')
-            
-            # Robust Normalization
-            epoch = np.nan_to_num(epoch, nan=0.0, posinf=1.0, neginf=-1.0)
-            std = np.std(epoch)
-            if std > 1e-6:
-                epoch = (epoch - np.mean(epoch)) / std
-            else:
-                epoch = epoch - np.mean(epoch)
-                
-            if self.feature_df is not None and p_id in self.feature_df.index:
-                handcrafted = self.feature_df.loc[p_id].values
-                if len(handcrafted.shape) > 1: handcrafted = handcrafted[0]
-                handcrafted = np.nan_to_num(handcrafted, nan=0.0, posinf=1e6, neginf=-1e6).astype(np.float32)
-            else:
-                handcrafted = np.zeros(1, dtype=np.float32)
-
-            return {
-                'signal': torch.tensor(epoch, dtype=torch.float32),
-                'handcrafted': torch.tensor(handcrafted, dtype=torch.float32),
-                'label': torch.tensor(int(patient_info['Cognitive_Impairment']), dtype=torch.long),
-                'site': torch.tensor(self.site_map[s_id], dtype=torch.long)
-            }
+            return self._package_sample(epoch, patient_info, p_id, s_id)
         except Exception:
             return self.__getitem__((idx + 1) % len(self))
+
+    def _package_sample(self, epoch, patient_info, p_id, s_id):
+        # Robust Normalization
+        epoch = np.nan_to_num(epoch, nan=0.0, posinf=1.0, neginf=-1.0)
+        std = np.std(epoch)
+        if std > 1e-6: epoch = (epoch - np.mean(epoch)) / std
+        else: epoch = epoch - np.mean(epoch)
+            
+        if self.feature_df is not None and p_id in self.feature_df.index:
+            handcrafted = self.feature_df.loc[p_id].values
+            if len(handcrafted.shape) > 1: handcrafted = handcrafted[0]
+            handcrafted = np.nan_to_num(handcrafted, nan=0.0, posinf=1e6, neginf=-1e6).astype(np.float32)
+        else:
+            handcrafted = np.zeros(1, dtype=np.float32)
+
+        return {
+            'signal': torch.tensor(epoch, dtype=torch.float32),
+            'handcrafted': torch.tensor(handcrafted, dtype=torch.float32),
+            'label': torch.tensor(int(patient_info['Cognitive_Impairment']), dtype=torch.long),
+            'site': torch.tensor(self.site_map[s_id], dtype=torch.long)
+        }

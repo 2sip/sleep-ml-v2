@@ -18,38 +18,27 @@ from tqdm import tqdm
 import numpy as np
 
 def train_hybrid_model(data_folder, model_folder, demographics_file, feature_file=None, 
-                       epochs=20, batch_size=16, lr=1e-3, lmbda=0.1, verbose=True):
-    """
-    Orchestrates the training of the Hybrid DNN.
-    Conforms to the logic required for the Challenge.
-    """
-    # 1. Setup Data
-    dataset = SleepDeepDataset(data_folder, demographics_file, feature_file)
+                       cache_folder=None, epochs=20, batch_size=16, lr=1e-4, verbose=True):
+    dataset = SleepDeepDataset(data_folder, demographics_file, feature_file, cache_folder=cache_folder)
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=True, num_workers=0)
     
-    # 2. Initialize Model
-    # Determine input dims from a single sample
     sample = dataset[0]
     n_channels = sample['signal'].shape[0]
     n_handcrafted = sample['handcrafted'].shape[0]
     n_sites = dataset.n_sites
     
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = HybridFusionClassifier(n_channels, n_handcrafted, n_sites).to(device)
+    if torch.backends.mps.is_available(): device = torch.device("mps")
+    elif torch.cuda.is_available(): device = torch.device("cuda")
+    else: device = torch.device("cpu")
     
-    # 3. Optimizers & Loss
-    optimizer = optim.Adam(model.parameters(), lr=lr)
+    model = HybridFusionClassifier(n_channels, n_handcrafted, n_sites).to(device)
+    optimizer = optim.Adam(model.parameters(), lr=lr, weight_decay=1e-5)
     criterion_ci = nn.BCEWithLogitsLoss()
     criterion_site = nn.CrossEntropyLoss()
     
     model.train()
-    
     for epoch in range(epochs):
-        epoch_ci_loss = 0
-        epoch_site_loss = 0
-        
-        # DANN alpha scheduler (increasing from 0 to 1)
-        p = epoch / epochs
+        p = epoch / max(1, epochs)
         alpha = 2. / (1. + np.exp(-10 * p)) - 1
         
         pbar = tqdm(loader, desc=f"Epoch {epoch+1}/{epochs}", disable=not verbose)
@@ -60,48 +49,21 @@ def train_hybrid_model(data_folder, model_folder, demographics_file, feature_fil
             site = batch['site'].to(device)
             
             optimizer.zero_grad()
-            
-            # Forward pass
             ci_logit, site_logit = model(signal, handcrafted, alpha=alpha)
             
-            # Dual Loss
             loss_ci = criterion_ci(ci_logit, label)
             loss_site = criterion_site(site_logit, site)
-            
-            total_loss = loss_ci + loss_site # GRL handles the reversal internally
+            total_loss = loss_ci + loss_site
             
             total_loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
             optimizer.step()
             
-            epoch_ci_loss += loss_ci.item()
-            epoch_site_loss += loss_site.item()
-            
-            pbar.set_postfix({'CI_Loss': f'{loss_ci.item():.4f}', 'Site_Loss': f'{loss_site.item():.4f}'})
-            
-        if verbose:
-            print(f"Epoch {epoch+1} Summary - CI Loss: {epoch_ci_loss/len(loader):.4f}, Site Loss: {epoch_site_loss/len(loader):.4f}")
-            
-    # 4. Save Model
     os.makedirs(model_folder, exist_ok=True)
-    save_path = os.path.join(model_folder, 'hybrid_model.pt')
     torch.save({
         'model_state_dict': model.state_dict(),
         'n_channels': n_channels,
         'n_handcrafted': n_handcrafted,
         'n_sites': n_sites,
         'site_map': dataset.site_map
-    }, save_path)
-    
-    if verbose:
-        print(f"Hybrid model saved to {save_path}")
-
-if __name__ == "__main__":
-    # For local research testing
-    import argparse
-    parser = argparse.ArgumentParser()
-    parser.add_argument('-d', '--data_folder', required=True)
-    parser.add_argument('-m', '--model_folder', required=True)
-    parser.add_argument('-df', '--demographics_file', required=True)
-    args = parser.parse_args()
-    
-    train_hybrid_model(args.data_folder, args.model_folder, args.demographics_file)
+    }, os.path.join(model_folder, 'hybrid_model.pt'))
