@@ -53,7 +53,8 @@ class SleepContrastiveDataset(Dataset):
         
         self.y = self.df[self.label_col].values if self.label_col else None
         self.site_map = {site: i for i, site in enumerate(self.df['SiteID'].unique())}
-        self.sites = self.df['SiteID'].map(self.site_map).values
+        self.sites = self.df["SiteID"].map(self.site_map).values
+        self.n_sites = len(self.site_map)
 
     def __len__(self):
         return len(self.df)
