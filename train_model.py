@@ -12,7 +12,7 @@
 import argparse
 import sys
 
-from helper_code import *
+from src.helper_code import *
 from team_code import train_model
 
 # Parse arguments.

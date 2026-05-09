@@ -25,3 +25,7 @@ loso_final_run.log
 !Dockerfile
 !src/
 !docs/
+research/
+audit/
+global_signal_cache/
+loso_final_run.log
