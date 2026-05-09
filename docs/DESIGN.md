@@ -9,67 +9,72 @@ The objective of this system is to provide an automated screening tool for Cogni
 
 ### 2.1 Canonical Signal Synthesis
 To resolve the "Montage Crisis" where sites use different naming conventions (e.g., `F3-M2` vs `F3:REF`), the system utilizes a mapping and synthesis engine:
-- **Alias Resolution**: Standardizes over 50 unique hospital-specific labels into a 6-channel EEG montage.
+- **Alias Resolution**: Standardizes over 50 unique hospital-specific labels into a canonical 10-channel bus (EEG, SPO2, RESP).
 - **Differential Synthesis**: If a site lacks pre-computed differentials, the system manually subtracts reference electrodes (e.g., `F3 - M2`) during data loading to ensure mathematical parity across all datasets.
 
 ### 2.2 Signal Standardization & Filtering
-- **Resampling**: All signals are resampled per-channel to a uniform **100Hz** using `scipy.signal.resample` before array construction.
+- **Resampling**: All signals are resampled per-channel to a uniform **100Hz** using `scipy.signal.resample`.
 - **Clinical Filtering**: 
     - **Notch**: 50Hz and 60Hz to remove electrical line noise.
     - **Bandpass**: EEG (0.1–35Hz), ECG (0.1–100Hz), EMG (5–450Hz), and RESP (0.05–0.35Hz).
-- **Temporal Alignment**: Records are padded or trimmed to a fixed **8-hour** window to ensure constant feature vector dimensionality.
+- **Duration Normalization**: While the whole night is processed, features are normalized to rates (e.g., events per hour) to handle varying recording lengths.
 
 ---
 
 ## 3. Feature Engineering Architecture
 
-### 3.1 Spectral EEG Markers
-Utilizing Welch's method (30s segments), the system extracts:
+The system extracts a high-dimensional vector of biomarkers designed to capture neural, autonomic, and respiratory signatures of cognitive decline.
+
+### 3.1 Spectral & Information-Theoretic EEG Markers
 - **Relative Power**: Distribution across Delta (0.5–4Hz), Theta (4–8Hz), Alpha (8–13Hz), Sigma (12–15Hz), and Beta (15–30Hz).
-- **Slowing Ratio**: $(Delta + Theta) / (Alpha + Beta)$, a key indicator of neurodegeneration.
-- **Spectral Entropy**: Quantifies signal complexity and neural "irregularity."
+- **Slowing Ratio**: $(Delta + Theta) / (Alpha + Beta)$.
+- **Spectral Entropy**: Normalized Shannon entropy of the PSD, quantifying signal complexity.
 
-### 3.2 Deep Physiological Biomarkers
-- **SWA Decay Ratio**: Captures Homeostatic Sleep Pressure by measuring the drop in Slow Wave Activity from the first quarter to the last quarter of the night.
-- **Stage-Specific Power**: 
-    - **N2 Spindle Density**: Sigma power specifically during Stage 2 sleep.
-    - **REM Theta/Alpha Ratio**: Targeted markers of cognitive health during REM.
-- **Wake Slowing**: EEG slowing ratios calculated exclusively during wake periods to minimize "clean sleep" noise.
+### 3.2 Sleep Dynamics & Stage-Specific Biomarkers
+- **SWA Decay Ratio**: Measures homeostatic sleep pressure drop (Slow Wave Activity in first vs. last quarter of night).
+- **N2 Spindle Power/Density**: Sigma-band activity specifically isolated during N2 sleep.
+- **REM Theta/Alpha Ratio**: Targeted marker of neural health during REM periods.
+- **Wake Slowing Ratio**: EEG slowing ratios calculated exclusively during periods of wakefulness.
 
-### 3.3 Autonomic & Respiratory Features
-- **HRV (ECG RMSSD)**: Root mean square of successive differences as a proxy for parasympathetic autonomic health.
-- **Oximetry**: T90 (time < 90% SaO2) and ODI (Oxygen Desaturation Index) to capture chronic hypoxia.
-- **RRV**: Respiratory Rate Variability and variance across Thorax/Abdomen effort channels.
+### 3.3 Autonomic & Respiratory Biomarkers
+- **HRV (ECG RMSSD)**: Root mean square of successive differences as a proxy for parasympathetic autonomic tone.
+- **Pulse Oximetry**: 
+    - **SPO2 Mean/Min**.
+    - **T90**: Percentage of time spent below 90% SaO2.
+    - **ODI Approx**: Rate of oxygen desaturation drops per hour.
+- **Respiratory Variability**: Variance and rate CV across Thorax, Abdomen, and Airflow channels.
 
 ---
 
 ## 4. Training & Domain Adaptation Strategy
 
-### 4.1 Site-Wise Quantile Normalization
-To "blind" the model to site-specific calibration offsets, we replace global Z-scoring with **Site-Wise Quantile Transformation**. This warps every hospital's feature distribution into an identical standard Gaussian, making a BMI of 30 at Site A mathematically identical to a BMI of 25 at Site B if they share the same percentile.
+### 4.1 Site-Wise Quantile Normalization (Blinding)
+To "blind" the model to site-specific calibration offsets, we replace global Z-scoring with **Site-Wise Quantile Transformation**. This warps every hospital's feature distribution into an identical standard Gaussian, ensuring that technical artifacts (like sensor gains) are neutralized.
 
 ### 4.2 Adversarial Biomarker Discovery (ABD)
-We employ an automated **Leave-One-Site-Out (LOSO)** discovery loop:
-1.  **Feature Banning**: Any feature capable of independently predicting the Site ID with >45% accuracy (e.g., `SPO2_mean`) is discarded as a "technical snitch."
-2.  **Robust Selection**: Only features with a verified cross-site LOSO AUROC > 0.51 are retained.
-3.  **Brain-Age Index (BAI)**: Implements a regression-based "EEG Age Gap" residual (Actual Age - Predicted Age) as a core robust marker.
+We employ a two-stage automated loop to isolate generalizable markers:
+1.  **Adversarial Feature Banning**: Any feature capable of independently predicting the Site ID with $> 45\%$ accuracy is discarded as a "technical snitch."
+2.  **Robust LOSO Selection**: Remaining features must achieve an average Leave-One-Site-Out (LOSO) AUROC $> 0.51$ to be included in the final model.
+
+### 4.3 Brain-Age Index (BAI)
+Implements a regression-based "EEG Age Gap" residual ($Actual Age - Predicted Age$) as a core robust marker, anchoring the screening in established clinical methodology.
 
 ---
 
 ## 5. Inference Architecture
 
-### 5.1 The Normalization Synchronization Pattern
-The Challenge requires **one-record-at-a-time** inference. Since quantiles cannot be calculated from a single person, the model maintains its state:
-- **Persistence**: Fitted `QuantileTransformers` for each site are packaged inside the `model.sav` binary.
-- **Lookup**: During `run_model`, the system identifies the `SiteID` and applies the specific warping parameters used during training.
+### 5.1 Normalization Synchronization
+To satisfy the one-record-at-a-time inference requirement:
+- **Persistence**: Fitted `QuantileTransformers` for each site and a `GlobalTransformer` (for fallback) are packaged inside the `model.sav`.
+- **Sync**: `run_model` identifies the `SiteID` and applies the specific warping parameters used during training.
 
-### 5.2 Deterministic Workflow
-- **Master Feature Reindexing**: To handle missing sensors (e.g., a patient missing EMG), the system reindexes every inference vector against a **Master Feature List** saved at training time, filling gaps with 0 to maintain input shape.
-- **Model**: The final classifier is a **HistGradientBoostingClassifier**, chosen for its inherent ability to handle missing values and high-dimensional noise.
+### 5.2 Deterministic Ensemble
+- **Feature Alignment**: Inference vectors are reindexed against the **Master Feature List** saved at training time.
+- **Model**: The final classifier is a **HistGradientBoostingClassifier**, optimized for handling missing sensors and non-linear interactions between robust biomarkers.
 
 ---
 
-## 6. Performance Summary
+## 6. Performance Metrics (Verified)
 | Metric | Result | Reliability |
 | :--- | :---: | :--- |
 | **Internal AUROC** | 1.000 | Overfit/Memorized |
