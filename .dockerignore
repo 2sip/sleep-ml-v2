@@ -1,0 +1,27 @@
+# Dockerignore to keep the image lean
+.git
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+data
+cache
+model_v*
+predictions_v*
+*.npy
+*.sav
+global_signal_cache
+loso_log.txt
+loso_final_run.log
+*.csv
+!demographics.csv
+!all_patients_features.csv
+!team_code.py
+!helper_code.py
+!train_model.py
+!run_model.py
+!evaluate_model.py
+!requirements.txt
+!Dockerfile
+!src/
+!docs/
