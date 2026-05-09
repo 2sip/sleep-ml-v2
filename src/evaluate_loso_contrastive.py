@@ -9,10 +9,10 @@ def log(msg):
     sys.stdout.flush()
 
 def evaluate_loso():
-    data_folder = "/Users/tsp/.cache/kagglehub/datasets/physionet/physionetchallenge2026data/versions/2/training_set"
-    base_model_folder = "/Users/tsp/sleep-ml-v2/model_v22_contrastive"
-    cache_folder = "/Users/tsp/sleep-ml-v2/global_signal_cache"
-    persistent_feat_file = "/Users/tsp/sleep-ml-v2/model_v21_mixer/all_patients_features.csv"
+    data_folder = "~/.cache/kagglehub/datasets/physionet/physionetchallenge2026data/versions/2/training_set"
+    base_model_folder = "./model_v22_contrastive"
+    cache_folder = "./global_signal_cache"
+    persistent_feat_file = "./model_v21_mixer/all_patients_features.csv"
     
     feat_df = pd.read_csv(persistent_feat_file).fillna(0).set_index('BidsFolder')
     sites = feat_df['SiteID'].unique()

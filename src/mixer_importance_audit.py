@@ -5,7 +5,7 @@ from torch.utils.data import DataLoader
 from sklearn.metrics import roc_auc_score, accuracy_score
 
 def run_audit():
-    model_folder = "/Users/tsp/sleep-ml-v2/model_v21_mixer"
+    model_folder = "./model_v21_mixer"
     mixer_path = os.path.join(model_folder, 'mixer_model.pt')
     feature_file = os.path.join(model_folder, "all_patients_features.csv")
     

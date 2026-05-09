@@ -12,8 +12,8 @@ from .deep_dataset import SleepTabularDataset
 from .deep_models import DeepFeatureMixer
 
 def train_mixed():
-    feature_file = "/Users/tsp/sleep-ml-v2/model_v21_mixer/all_patients_features.csv"
-    model_folder = "/Users/tsp/sleep-ml-v2/model_v21_mixer/mixed_run"
+    feature_file = "./model_v21_mixer/all_patients_features.csv"
+    model_folder = "./model_v21_mixer/mixed_run"
     
     # 1. Setup Dataset
     dataset = SleepTabularDataset(feature_file)

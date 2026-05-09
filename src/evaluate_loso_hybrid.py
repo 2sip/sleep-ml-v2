@@ -9,8 +9,8 @@ def log(msg):
     sys.stdout.flush()
 
 def evaluate_loso():
-    data_folder = "/Users/tsp/.cache/kagglehub/datasets/physionet/physionetchallenge2026data/versions/2/training_set"
-    base_model_folder = "/Users/tsp/sleep-ml-v2/model_v21_mixer"
+    data_folder = "~/.cache/kagglehub/datasets/physionet/physionetchallenge2026data/versions/2/training_set"
+    base_model_folder = "./model_v21_mixer"
     persistent_feat_file = os.path.join(base_model_folder, "all_patients_features.csv")
     
     feat_df = pd.read_csv(persistent_feat_file).fillna(0).set_index('BidsFolder')

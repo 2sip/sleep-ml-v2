@@ -12,8 +12,8 @@ from .deep_dataset import SleepContrastiveDataset
 from .deep_models import ContrastiveMixerModel, info_nce_loss
 
 def train_mixed():
-    feature_file = "/Users/tsp/sleep-ml-v2/model_v21_mixer/all_patients_features.csv"
-    cache_folder = "/Users/tsp/sleep-ml-v2/global_signal_cache"
+    feature_file = "./model_v21_mixer/all_patients_features.csv"
+    cache_folder = "./global_signal_cache"
     
     # 1. Setup Dataset
     dataset = SleepContrastiveDataset(feature_file, cache_folder=cache_folder)
@@ -70,8 +70,8 @@ def train_mixed():
             if val_auroc > best_auroc:
                 best_auroc = val_auroc
                 # Save checkpoint
-                os.makedirs("/Users/tsp/sleep-ml-v2/model_v22_contrastive", exist_ok=True)
-                torch.save(model.state_dict(), "/Users/tsp/sleep-ml-v2/model_v22_contrastive/best_mixed_model.pt")
+                os.makedirs("./model_v22_contrastive", exist_ok=True)
+                torch.save(model.state_dict(), "./model_v22_contrastive/best_mixed_model.pt")
                 
             print(f"  [Progress] Epoch {epoch+1}/{total_epochs} | Val AUROC: {val_auroc:.4f} | Best: {best_auroc:.4f} | CI Loss: {epoch_ci_loss/len(train_loader):.4f}")
             sys.stdout.flush()
