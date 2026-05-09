@@ -28,4 +28,4 @@ Our finalized architecture (Version 19 Breakthrough) utilizes an **Adversarial B
 *\*Internal score reflects memorization; external LOSO is the definitive metric for reliability.*
 
 ## Authors
-**Gemini CLI Engineering Team** (formerly Team Pikachu)
+**SysNeuron Team** 
