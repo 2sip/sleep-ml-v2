@@ -1,8 +1,7 @@
 """
 MIT License
 Copyright (c) 2026
-Final Integration: Deep Feature Mixer (Option 4)
-Uses a Deep Neural Network to find non-linear interactions between handcrafted biomarkers.
+Final Integration: Deep Feature Mixer with Extreme Site Blinding.
 """
 import os, joblib, numpy as np, pandas as pd, mne, torch, re
 from scipy.signal import butter, filtfilt, iirnotch, welch, resample
@@ -13,7 +12,6 @@ from src.deep_models import DeepFeatureMixer
 from src.train_hybrid import train_hybrid_model
 
 # --- Feature Extraction (v19 Standard) ---
-
 def apply_clinical_filters(data, sfreq, ch_type):
     for freq in [50, 60]:
         if freq < sfreq / 2:
@@ -71,17 +69,14 @@ def extract_features_from_signals(data, sfreq, ch_names):
     return features
 
 # --- Challenge Pipeline ---
-
 def train_model(data_folder, model_folder, verbose):
     patient_data_file = os.path.join(data_folder, DEMOGRAPHICS_FILE)
     patients = find_patients(patient_data_file)
     X_list, y_list = [], []
-    
     for record in tqdm(patients, desc="Extracting Biomarkers", disable=not verbose):
         p_id, s_id, ses_id = record[HEADERS['bids_folder']], record[HEADERS['site_id']], record[HEADERS['session_id']]
         label = load_diagnoses(patient_data_file, p_id)
         if label not in [0, 1]: continue
-        
         feats = {'BidsFolder': p_id, 'SiteID': s_id, 'label': label}
         a_file = os.path.join(data_folder, ALGORITHMIC_ANNOTATIONS_SUBFOLDER, s_id, f"{p_id}_ses-{ses_id}_caisr_annotations.edf")
         if os.path.exists(a_file):
@@ -95,18 +90,18 @@ def train_model(data_folder, model_folder, verbose):
                 for j in range(len(c_names)): c_data[j] = apply_clinical_filters(c_data[j], 100, 'EEG' if 'M' in c_names[j] else 'RESP')
                 feats.update(extract_features_from_signals(c_data, 100, c_names))
         X_list.append(feats); y_list.append(label)
-    
     df_full = pd.DataFrame(X_list).fillna(0)
     os.makedirs(model_folder, exist_ok=True)
     feat_file = os.path.join(model_folder, 'temp_features.csv')
-    df_full.to_csv(feat_file, index=False); df_full.to_csv(os.path.join(model_folder, "all_patients_features.csv"), index=False)
+    df_full.to_csv(feat_file, index=False)
+    df_full.to_csv(os.path.join(model_folder, "all_patients_features.csv"), index=False)
     
-    # 1. Train GBDT Baseline
+    # 1. GBDT Baseline
     feat_cols = [c for c in df_full.columns if c not in ['BidsFolder', 'SiteID', 'label']]
     clf_gbdt = HistGradientBoostingClassifier(random_state=42).fit(df_full[feat_cols], np.array(y_list))
     joblib.dump({'gbdt': clf_gbdt, 'feat_names': feat_cols}, os.path.join(model_folder, 'gbdt.sav'))
     
-    # 2. Train DNN Mixer
+    # 2. DNN Mixer with Extreme Blinding
     train_hybrid_model(feat_file, model_folder, epochs=100, verbose=verbose)
     if os.path.exists(feat_file): os.remove(feat_file)
 
@@ -116,15 +111,12 @@ def load_model(model_folder, verbose):
     device = torch.device("mps") if torch.backends.mps.is_available() else torch.device("cpu")
     meta = torch.load(mixer_path, map_location=device, weights_only=False)
     model = DeepFeatureMixer(meta['n_features'], n_sites=meta['n_sites'])
-    model.load_state_dict(meta['model_state_dict'])
-    model.to(device); model.eval()
-    return {'mixer': model, 'gbdt': gbdt_data['gbdt'], 'feat_names': gbdt_data['feat_names'], 'meta': meta}
+    model.load_state_dict(meta['model_state_dict']); model.to(device); model.eval()
+    return {'mixer': model, 'gbdt': gbdt_data['gbdt'], 'gbdt_feat_names': gbdt_data['feat_names'], 'meta': meta}
 
 def run_model(model_dict, record, data_folder, verbose):
-    mixer, gbdt, feat_names, meta = model_dict['mixer'], model_dict['gbdt'], model_dict['feat_names'], model_dict['meta']
+    mixer, gbdt, meta = model_dict['mixer'], model_dict['gbdt'], model_dict['meta']
     p_id, s_id, ses_id = record[HEADERS['bids_folder']], record[HEADERS['site_id']], record[HEADERS['session_id']]
-    
-    # Extract Features
     feats = {}
     a_file = os.path.join(data_folder, ALGORITHMIC_ANNOTATIONS_SUBFOLDER, s_id, f"{p_id}_ses-{ses_id}_caisr_annotations.edf")
     if os.path.exists(a_file):
@@ -138,25 +130,27 @@ def run_model(model_dict, record, data_folder, verbose):
             for j in range(len(c_names)): c_data[j] = apply_clinical_filters(c_data[j], 100, 'EEG' if 'M' in c_names[j] else 'RESP')
             feats.update(extract_features_from_signals(c_data, 100, c_names))
             
-    # Vectorize
-    X_df = pd.DataFrame([feats]).reindex(columns=feat_names, fill_value=0)
-    X_vec = np.nan_to_num(X_df.values.astype(np.float32), nan=0.0)
+    # 1. GBDT Path
+    X_gbdt = pd.DataFrame([feats]).reindex(columns=model_dict["gbdt_feat_names"], fill_value=0)
+    prob_gbdt = gbdt.predict_proba(X_gbdt)[0][1]
     
-    # 1. DNN Prediction (with stored normalization)
-    X_norm = []
-    for i, name in enumerate(feat_names):
-        val = X_vec[0, i]
-        mean, std = meta['means'].get(name, 0), meta['stds'].get(name, 1)
-        X_norm.append((val - mean) / std)
-    X_tensor = torch.tensor(X_norm, dtype=torch.float32).unsqueeze(0).to(next(mixer.parameters()).device)
+    # 2. Blinded DNN Path
+    X_dnn = pd.DataFrame([feats]);
+    patterns = ["rel_power", "slowing", "Arousal_Index", "SWA_decay_ratio", "Transitions_Per_Hour"]
+    if os.environ.get("CLEAN_BIOLOGY") == "1": X_dnn = X_dnn[[c for c in X_dnn.columns if any(p in c for p in patterns)]]
+    else: X_dnn = X_dnn.drop(columns=meta["banned_features"], errors="ignore")
+    X_dnn = X_dnn.reindex(columns=meta['feature_names'], fill_value=0).values.astype(np.float32)
     
+    # Apply Site-Specific Quantile Transform
+    qt = meta['transformers'].get(s_id)
+    if qt is None: # Fallback to first available transformer if new site
+        qt = next(iter(meta['transformers'].values()))
+    X_blinded = qt.transform(X_dnn)
+    
+    X_tensor = torch.tensor(X_blinded, dtype=torch.float32).to(next(mixer.parameters()).device)
     with torch.no_grad():
         logit, _ = mixer(X_tensor)
         prob_dnn = torch.sigmoid(logit).item()
         
-    # 2. GBDT Prediction
-    prob_gbdt = gbdt.predict_proba(X_vec)[0][1]
-    
-    # Blend (Learned Stacking would be better, using 0.5/0.5 as safe pivot baseline)
     final_prob = 0.5 * prob_dnn + 0.5 * prob_gbdt
     return bool(final_prob >= 0.5), float(final_prob)
