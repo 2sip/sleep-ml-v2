@@ -12,12 +12,10 @@ Our finalized architecture (Version 19 Breakthrough) utilizes an **Adversarial B
 - **Verification of Generalizability**: Verified via Leave-One-Site-Out (LOSO) cross-validation, achieving an "honest" external AUROC of **0.648**.
 
 ## Repository Structure
-- `team_code.py`: Core implementation of the robust training and inference algorithms.
-- `src/`: Specialized modules for signal preprocessing, feature engineering, and leakage detection.
-- `model_master_final/`: Contains the production-ready `model.sav` (v19) and performance reports.
-- `DESIGN.md`: Detailed technical architecture and signal processing specifications.
-- `MODEL_EVOLUTION_REPORT.md`: A comprehensive history of the project's progression from baseline to breakthrough.
-- `FINAL_PERFORMANCE_REPORT.md`: Key metrics and cross-site validation results.
+- \`team_code.py\`: Core implementation of the robust training and inference algorithms.
+- \`src/\`: Specialized modules for signal preprocessing, feature engineering, and leakage detection.
+- \`model_master_final/\`: Contains the production-ready \`model.sav\` (v19) and performance reports.
+- \`docs/\`: Detailed technical architecture and experimental reports.
 
 ## Performance Summary
 | Phase | Internal AUROC | External (LOSO) AUROC | Site ID Predictability |
@@ -25,7 +23,17 @@ Our finalized architecture (Version 19 Breakthrough) utilizes an **Adversarial B
 | **Baseline (Leaky)** | 0.857 | 0.533 | 99.8% |
 | **Breakthrough (v19)** | **1.000*** | **0.648** | **33.4% (Random)** |
 
-*\*Internal score reflects memorization; external LOSO is the definitive metric for reliability.*
+*\\*Internal score reflects memorization; external LOSO is the definitive metric for reliability.*
+
+## Docker Deployment
+The official submission image is automatically built and maintained on Docker Hub:
+**Image**: \`2sip/sleep-ml-v2:latest\`
+
+This image is synchronized with the \`master\` branch and contains the fully validated Version 19 breakthrough model.
+
+## CI/CD Status
+- **GitHub Actions**: Automated Docker builds on every push to \`master\`.
+- **Infrastructure**: Provisioned via Terraform for reproducible research environments.
 
 ## Authors
 **SysNeuron Team** 
