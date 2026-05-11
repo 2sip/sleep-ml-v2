@@ -20,30 +20,17 @@ The project utilizes \`uv\` for lightning-fast, reproducible dependency manageme
 The training data for the PhysioNet Challenge 2026 can be obtained from Kaggle:
 **Link**: [PhysioNet Challenge 2026 Data](https://www.kaggle.com/datasets/physionet/physionetchallenge2026data/data)
 
-### Data Directory Structure
-The scripts expect the data folder (e.g., \`/physionet/data\`) to point to the directory **immediately above** the \`training_set\` and \`supplementary_set\` directories.
-
-Example:
-\`\`\`
-/Users/2sip/sleep-data/
-├── training_set/
-│   ├── demographics.csv
-│   └── physiological_data/
-└── supplementary_set/
-    ├── demographics.csv
-    └── physiological_data/
-\`\`\`
-
 ---
 
 ## 3. Official Challenge Execution
 
 ### Model Training
-\`uv run python3 train_model.py -d <data_folder> -m <model_folder> -v\`
+**Command**: \`uv run python3 train_model.py -d <data_folder> -m <model_folder> -v\`
+**Note**: \`train_model.py\` **does not** accept an output (\`-o\`) flag. The resulting model is saved directly into the \`<model_folder>\`.
 
 ### Model Inference
+**Command**: \`uv run python3 run_model.py -d <data_folder> -m <model_folder> -o <output_folder> -v\`
 **Note**: This requires \`model.sav\` to exist in the \`<model_folder>\`.
-\`uv run python3 run_model.py -d <data_folder> -m <model_folder> -o <output_folder> -v\`
 
 ---
 
@@ -64,7 +51,8 @@ docker build -t 2sip/sleep-ml-v2:latest .
 \`\`\`
 
 ### C. Run Training in Docker
-The following command maps your local directories and starts training. This will generate the \`model.sav\` file in your local \`/home/pikachu/sleep-models\` folder.
+Training generates the \`model.sav\` file inside the mounted model folder.
+**Correct Command (No \`-o\` flag)**:
 \`\`\`bash
 docker run \
     -v /home/pikachu/sleep-data:/physionet/data \
@@ -74,8 +62,8 @@ docker run \
 \`\`\`
 
 ### D. Run Inference in Docker
-**CRITICAL**: You must have a trained \`model.sav\` file in your local model folder before running this. Ensure your volume mount (\`: /physionet/output\`) matches your script argument (\`-o /physionet/output\`).
-
+Inference requires the \`model.sav\` generated in the previous step.
+**Correct Command (Includes \`-o\` flag)**:
 \`\`\`bash
 docker run \
     -v /home/pikachu/sleep-data:/physionet/data \
@@ -90,8 +78,10 @@ docker run \
 ## 5. Troubleshooting & Key Notes
 
 ### Common Errors
+*   **error: unrecognized arguments: -o /physionet/output**:
+    *   This happens if you provide an output flag to \`train_model.py\`. Training only takes data (\`-d\`) and model (\`-m\`) paths.
 *   **FileNotFoundError: [Errno 2] No such file or directory: '/physionet/model/model.sav'**:
-    *   This happens if you attempt inference before training. You must run \`train_model.py\` first, OR manually place a valid \`model.sav\` file in your local mounted directory.
+    *   This happens if you attempt inference before training. You must run \`train_model.py\` first.
 *   **Mismatched Output Paths**:
     *   Ensure the path after the colon in your volume mount (e.g., \`...:/physionet/output\`) is **exactly identical** to the path provided to the \`-o\` flag.
 
