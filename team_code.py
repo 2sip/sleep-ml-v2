@@ -12,14 +12,6 @@ import os
 import joblib
 import numpy as np
 import pandas as pd
-import mne
-def resolve_data_folder(data_folder):
-    
-    if os.path.exists(os.path.join(data_folder, DEMOGRAPHICS_FILE)): return data_folder
-    for sub in ['training_set', 'supplementary_set']:
-        sub_path = os.path.join(data_folder, sub)
-        if os.path.exists(os.path.join(sub_path, DEMOGRAPHICS_FILE)): return sub_path
-    return data_folder
 
 from scipy.signal import resample
 from sklearn.linear_model import LogisticRegression, Ridge
@@ -43,6 +35,12 @@ def train_model(data_folder, model_folder, verbose):
     1. Extract comprehensive clinical biomarkers (Spectral, Deep, Autonomic).
     2. Synchronize Site-Wise Quantile Normalization.
     3. Perform Adversarial Biomarker Discovery (ABD):
+def resolve_data_folder(data_folder):
+    if os.path.exists(os.path.join(data_folder, DEMOGRAPHICS_FILE)): return data_folder
+    for sub in ['training_set', 'supplementary_set']:
+        sub_path = os.path.join(data_folder, sub)
+        if os.path.exists(os.path.join(sub_path, DEMOGRAPHICS_FILE)): return sub_path
+    return data_folder
        - Ban features that predict Site ID with > 45% accuracy.
        - Select features with LOSO AUROC > 0.51.
     4. Fit Brain-Age Index (BAI) regressor for hardware-invariant screening.
