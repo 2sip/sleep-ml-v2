@@ -1,166 +1,227 @@
 """
 MIT License
-Copyright (c) 2026
-Final Integration: Cross-Modal Contrastive Mixer.
-Aligns raw PSG waveforms with handcrafted biomarkers for robust screening.
-"""
-import os, joblib, numpy as np, pandas as pd, mne, torch, re
-from scipy.signal import butter, filtfilt, iirnotch, welch, resample
-from sklearn.ensemble import HistGradientBoostingClassifier
-from tqdm import tqdm
-from src.helper_code import *
-from src.deep_models import ContrastiveMixerModel
-from src.train_contrastive import train_contrastive_model
-from src.deep_dataset import SleepContrastiveDataset
 
+Copyright (c) 2026
+
+Team Code for PhysioNet Challenge 2026: Screening for Cognitive Impairment.
+Final Robust Hybrid Pipeline (v19 Breakthrough Standard).
+Fuses high-performance Phase V markers with the JAMA-anchored Brain-Age Index (BAI).
+"""
+
+import os
+import joblib
+import numpy as np
+import pandas as pd
+import mne
 def resolve_data_folder(data_folder):
+    from src.helper_code import DEMOGRAPHICS_FILE
     if os.path.exists(os.path.join(data_folder, DEMOGRAPHICS_FILE)): return data_folder
     for sub in ['training_set', 'supplementary_set']:
         sub_path = os.path.join(data_folder, sub)
         if os.path.exists(os.path.join(sub_path, DEMOGRAPHICS_FILE)): return sub_path
     return data_folder
 
-# --- Feature Extraction (v19 Standard) ---
+from scipy.signal import resample
+from sklearn.linear_model import LogisticRegression, Ridge
+from sklearn.model_selection import LeaveOneGroupOut, cross_val_score
+from sklearn.metrics import roc_auc_score
+from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
+from sklearn.preprocessing import QuantileTransformer
+from tqdm import tqdm
 
-def apply_clinical_filters(data, sfreq, ch_type):
-    for freq in [50, 60]:
-        if freq < sfreq / 2:
-            b, a = iirnotch(freq, 30, sfreq)
-            data = filtfilt(b, a, data)
-    if ch_type == 'EEG': low, high = 0.1, 35
-    elif ch_type == 'RESP': low, high = 0.05, 0.35
-    elif ch_type == 'ECG': low, high = 0.1, 100
-    else: return data
-    high = min(high, sfreq / 2 - 0.5)
-    if low < high:
-        b, a = butter(4, [low, high], btype='bandpass', fs=sfreq)
-        data = filtfilt(b, a, data)
-    return data
+from helper_code import *
+from src.preprocess import get_canonical_channels, apply_filters, preprocess_edf
+from src.features import get_all_features
 
-def get_robust_bus(raw):
-    bus_data = np.zeros((11, len(raw.times)))
-    existing_chs = raw.ch_names
-    clean_chs = [re.sub(r'[^A-Z0-9]', '', ch.upper()) for ch in existing_chs]
-    comp_aliases = {
-        'F3': ['F3', 'EEGF3', 'F3REF'], 'F4': ['F4', 'EEGF4', 'F4REF'],
-        'C3': ['C3', 'EEGC3', 'C3REF'], 'C4': ['C4', 'EEGC4', 'C4REF'],
-        'O1': ['O1', 'EEGO1', 'O1REF'], 'O2': ['O2', 'EEGO2', 'O2REF'],
-        'M1': ['M1', 'A1', 'EEGM1', 'EEGA1', 'REF', 'M1REF'],
-        'M2': ['M2', 'A2', 'EEGM2', 'EEGA2', 'REF', 'M2REF']
-    }
-    for name, slot_idx in SleepContrastiveDataset.CANONICAL_SLOTS.items():
-        match = SleepContrastiveDataset.match_channel(name, existing_chs)
-        if match:
-            sig = raw.get_data(picks=match)[0]
-            bus_data[slot_idx] = apply_clinical_filters(sig, raw.info['sfreq'], 'EEG' if slot_idx < 6 else 'NONE')
-            continue
-        if '-' in name:
-            base_k, ref_k = name.split('-')
-            base_match = next((existing_chs[clean_chs.index(a)] for a in comp_aliases.get(base_k, []) if a in clean_chs), None)
-            ref_match = next((existing_chs[clean_chs.index(a)] for a in comp_aliases.get(ref_k, []) if a in clean_chs), None)
-            if base_match and ref_match:
-                d_base, d_ref = raw.get_data(picks=base_match)[0], raw.get_data(picks=ref_match)[0]
-                bus_data[slot_idx] = apply_clinical_filters(d_base - d_ref, raw.info['sfreq'], 'EEG')
-    return bus_data
-
-def extract_caisr_metrics(algo_data, sfreq=2.0):
-    if not algo_data: return {}
-    features = {}
-    if 'stage_caisr' in algo_data:
-        stages = np.round(algo_data['stage_caisr']).astype(int)
-        duration_hrs = len(stages) / (sfreq * 3600)
-        valid = stages[stages != 9]
-        if len(valid) > 1: features['Transitions_Per_Hour'] = np.sum(np.diff(valid) != 0) / duration_hrs
-    if 'arousal_caisr' in algo_data:
-        features['Arousal_Index'] = np.sum(np.diff((algo_data['arousal_caisr'] > 0).astype(int)) > 0) / (len(algo_data['arousal_caisr']) / (sfreq * 3600))
-    return features
-
-def extract_features_from_signals(data, sfreq):
-    features = {}
-    eeg_bands = {'delta': (0.5, 4), 'theta': (4, 8), 'alpha': (8, 13), 'sigma': (12, 15), 'beta': (15, 30)}
-    slots = list(SleepContrastiveDataset.CANONICAL_SLOTS.keys())
-    for i in range(len(slots)):
-        sig = data[i]
-        if i < 6:
-            f, psd = welch(sig, sfreq, nperseg=int(sfreq * 30))
-            tp = np.sum(psd[(f >= 0.5) & (f <= 30)])
-            if tp > 0:
-                for b, (low, high) in eeg_bands.items(): features[f'{slots[i]}_{b}_rel_power'] = np.sum(psd[(f >= low) & (f <= high)]) / tp
-                slow_den = np.sum(psd[(f >= 8) & (f <= 30)]); features[f"{slots[i]}_slowing"] = np.sum(psd[(f >= 0.5) & (f <= 8)]) / slow_den if slow_den > 0 else 0
-        elif slots[i] == 'SPO2': features['SPO2_mean'] = np.nanmean(sig)
-    return features
-
-# --- Challenge Pipeline ---
+# --- Training ---
 
 def train_model(data_folder, model_folder, verbose):
-    data_folder = resolve_data_folder(data_folder)
-    patient_data_file = os.path.join(data_folder, DEMOGRAPHICS_FILE)
+    """
+    Entry point for the PhysioNet 2026 Challenge Training.
+    
+    Logic:
+    1. Extract comprehensive clinical biomarkers (Spectral, Deep, Autonomic).
+    2. Synchronize Site-Wise Quantile Normalization.
+    3. Perform Adversarial Biomarker Discovery (ABD):
+       - Ban features that predict Site ID with > 45% accuracy.
+       - Select features with LOSO AUROC > 0.51.
+    4. Fit Brain-Age Index (BAI) regressor for hardware-invariant screening.
+    5. Train HistGradientBoostingClassifier as the final screening tool.
+    """
+    data_folder = resolve_data_folder(data_folder); patient_data_file = os.path.join(data_folder, DEMOGRAPHICS_FILE)
     patients = find_patients(patient_data_file)
-    X_list, y_list = [], []
-    cache_dir = os.path.join(model_folder, 'signal_cache')
-    os.makedirs(cache_dir, exist_ok=True)
-    for record in tqdm(patients, desc="Extracting Modalities", disable=not verbose):
+    
+    X_list, y_list, site_list, age_list = [], [], [], []
+    
+    for record in tqdm(patients, desc="Extracting Robust Biomarkers", disable=not verbose):
         p_id, s_id, ses_id = record[HEADERS['bids_folder']], record[HEADERS['site_id']], record[HEADERS['session_id']]
+        
+        # Load targets and metadata
         label = load_diagnoses(patient_data_file, p_id)
         if label not in [0, 1]: continue
-        feats = {'BidsFolder': p_id, 'SiteID': s_id, 'label': label}
+        
+        demo = load_demographics(patient_data_file, p_id, ses_id)
+        current_age = load_age(demo)
+        
+        # Load CAISR
+        algo_data, algo_names = None, []
         a_file = os.path.join(data_folder, ALGORITHMIC_ANNOTATIONS_SUBFOLDER, s_id, f"{p_id}_ses-{ses_id}_caisr_annotations.edf")
         if os.path.exists(a_file):
-            a_sig, _ = load_signal_data(a_file); feats.update(extract_caisr_metrics(a_sig))
+            a_raw = mne.io.read_raw_edf(a_file, preload=True, verbose=False)
+            algo_data = {ch: a_raw.get_data(picks=ch)[0] for ch in a_raw.ch_names}
+            algo_names = a_raw.ch_names
+            
+        # Load and Preprocess Physiological Signals
         p_file = os.path.join(data_folder, PHYSIOLOGICAL_DATA_SUBFOLDER, s_id, f"{p_id}_ses-{ses_id}.edf")
-        if not os.path.exists(p_file): p_file = os.path.join(data_folder, PHYSIOLOGICAL_DATA_SUBFOLDER, s_id, f"{p_id}.edf")
         if os.path.exists(p_file):
-            raw = mne.io.read_raw_edf(p_file, preload=True, verbose=False); raw.resample(100)
-            bus_data = get_robust_bus(raw)
-            feats.update(extract_features_from_signals(bus_data, 100))
-            segments = []
-            for _ in range(10):
-                if bus_data.shape[1] > 3000:
-                    start = np.random.randint(0, bus_data.shape[1] - 3000); segments.append(bus_data[:, start:start+3000])
-                else: segments.append(np.pad(bus_data, ((0, 0), (0, 3000 - bus_data.shape[1])), mode='constant'))
-            np.save(os.path.join(cache_dir, f"{p_id}.npy"), np.array(segments).astype(np.float32))
-        X_list.append(feats); y_list.append(label)
-    df_full = pd.DataFrame(X_list).fillna(0)
-    feat_file = os.path.join(model_folder, 'all_patients_features.csv')
-    df_full.to_csv(feat_file, index=False)
-    train_contrastive_model(feat_file, model_folder, cache_folder=cache_dir, epochs=50, verbose=verbose)
-    feat_cols = [c for c in df_full.columns if c not in ['BidsFolder', 'SiteID', 'label']]
-    clf_gbdt = HistGradientBoostingClassifier(random_state=42).fit(df_full[feat_cols], np.array(y_list))
-    joblib.dump({'gbdt': clf_gbdt, 'feat_names': feat_cols}, os.path.join(model_folder, 'gbdt.sav'))
-    import shutil
-    if os.path.exists(cache_dir): shutil.rmtree(cache_dir)
+            # Using the robust 100Hz + Filtering + 8-hour window from src/preprocess.py
+            physio_data, physio_names = preprocess_edf(p_file, target_sfreq=100)
+            
+            # Extract clinical features using the master orchestrator in src/features.py
+            feats = get_all_features(physio_data, physio_names, algo_data, algo_names, demo)
+            
+            X_list.append(feats)
+            y_list.append(label)
+            site_list.append(s_id)
+            age_list.append(current_age)
+            
+    if not X_list:
+        raise Exception("No valid patient data found for training.")
+
+    df = pd.DataFrame(X_list).fillna(0)
+    y = np.array(y_list)
+    sites = pd.Series(site_list)
+    ages = np.array(age_list)
+    
+    # 1. Site-Wise Quantile Normalization
+    X_norm = df.copy().astype(float)
+    site_transformers = {}
+    for s in sites.unique():
+        mask = (sites == s)
+        if mask.sum() >= 10:
+            qt = QuantileTransformer(output_distribution='normal', n_quantiles=min(mask.sum(), 100), random_state=42)
+            # Normalize ONLY numeric columns, preserve non-numeric if any
+            numeric_cols = df.select_dtypes(include=[np.number]).columns
+            X_norm.loc[mask, numeric_cols] = qt.fit_transform(df.loc[mask, numeric_cols])
+            site_transformers[s] = qt
+            
+    global_qt = QuantileTransformer(output_distribution='normal', n_quantiles=min(len(df), 100), random_state=42).fit(df.select_dtypes(include=[np.number]))
+    
+    # 2. Adversarial Biomarker Discovery (ABD)
+    logo = LeaveOneGroupOut()
+    robust_features = []
+    
+    numeric_df = X_norm.select_dtypes(include=[np.number])
+    
+    if len(sites.unique()) > 1:
+        # A. Feature Banning: Drop features that predict Site ID with > 45% accuracy
+        banned_features = []
+        for col in numeric_df.columns:
+            # Simple Site-ID Classifier
+            site_score = np.mean(cross_val_score(RandomForestClassifier(n_estimators=10, max_depth=3), 
+                                                 numeric_df[[col]], sites, cv=3))
+            if site_score > 0.45:
+                banned_features.append(col)
+        
+        candidate_cols = [c for c in numeric_df.columns if c not in banned_features]
+        
+        # B. Robust Selection: LOSO AUROC > 0.51
+        for col in candidate_cols:
+            scores = []
+            for tr, val in logo.split(numeric_df, y, sites):
+                if len(np.unique(y[val])) < 2: continue
+                m = LogisticRegression(solver='liblinear').fit(numeric_df.iloc[tr][[col]], y[tr])
+                scores.append(roc_auc_score(y[val], m.predict_proba(numeric_df.iloc[val][[col]])[:, 1]))
+            if scores and np.mean(scores) > 0.51:
+                robust_features.append(col)
+
+    final_cols = robust_features if robust_features else numeric_df.columns.tolist()
+    
+    # 3. Brain-Age Index (BAI) Implementation
+    # JAMA Sun et al. - Predict age from spectral slowing features
+    age_feats = [c for c in final_cols if 'rel_power' in c or 'slowing' in c]
+    global_age_reg = Ridge(alpha=10.0).fit(X_norm[age_feats], ages)
+    X_norm['BAI'] = ages - global_age_reg.predict(X_norm[age_feats])
+    
+    if 'BAI' not in final_cols:
+        final_cols.append('BAI')
+    
+    # 4. Final Training
+    clf = HistGradientBoostingClassifier(random_state=42).fit(X_norm[final_cols], y)
+    
+    # 5. Persistence
+    os.makedirs(model_folder, exist_ok=True)
+    model_dict = {
+        'model': clf,
+        'age_reg': global_age_reg,
+        'age_feats': age_feats,
+        'features': final_cols,
+        'all_features': df.columns.tolist(),
+        'transformers': site_transformers,
+        'global_transformer': global_qt,
+        'numeric_cols': numeric_df.columns.tolist()
+    }
+    save_model(model_folder, model_dict)
 
 def load_model(model_folder, verbose):
-    gbdt_data = joblib.load(os.path.join(model_folder, 'gbdt.sav'))
-    mixer_path = os.path.join(model_folder, 'contrastive_model.pt')
-    device = torch.device("mps") if torch.backends.mps.is_available() else torch.device("cpu")
-    meta = torch.load(mixer_path, map_location=device, weights_only=False)
-    model = ContrastiveMixerModel(meta['n_features'], meta['n_channels'], n_sites=meta['n_sites'])
-    model.load_state_dict(meta['model_state_dict']); model.to(device); model.eval()
-    return {'mixer': model, 'gbdt': gbdt_data['gbdt'], 'gbdt_feat_names': gbdt_data['feat_names'], 'meta': meta}
+    return joblib.load(os.path.join(model_folder, 'model.sav'))
 
-def run_model(model_dict, record, data_folder, verbose):
-    data_folder = resolve_data_folder(data_folder)
-    mixer, gbdt, meta = model_dict['mixer'], model_dict['gbdt'], model_dict['meta']
+def run_model(model_data, record, data_folder, verbose):
+    """
+    Entry point for the PhysioNet 2026 Challenge Inference.
+    
+    Logic:
+    1. Extract features using the identical src/preprocess and src/features logic.
+    2. Apply site-specific Quantile Normalization (Sync Pattern).
+    3. Calculate Brain-Age Index (BAI) residual.
+    4. Screen using the robust GBDT model.
+    """
+    clf = model_data['model']
+    age_reg = model_data['age_reg']
+    age_feats = model_data['age_feats']
+    robust_features = model_data['features']
+    all_feature_names = model_data['all_features']
+    site_transformers = model_data['transformers']
+    global_qt = model_data['global_transformer']
+    numeric_cols = model_data['numeric_cols']
+    
     p_id, s_id, ses_id = record[HEADERS['bids_folder']], record[HEADERS['site_id']], record[HEADERS['session_id']]
-    feats = {}
+    
+    # Extract Metadata
+    data_folder = resolve_data_folder(data_folder); demo = load_demographics(os.path.join(data_folder, DEMOGRAPHICS_FILE), p_id, ses_id)
+    actual_age = load_age(demo)
+    
+    # Load CAISR
+    algo_data, algo_names = None, []
+    a_file = os.path.join(data_folder, ALGORITHMIC_ANNOTATIONS_SUBFOLDER, s_id, f"{p_id}_ses-{ses_id}_caisr_annotations.edf")
+    if os.path.exists(a_file):
+        a_raw = mne.io.read_raw_edf(a_file, preload=True, verbose=False)
+        algo_data = {ch: a_raw.get_data(picks=ch)[0] for ch in a_raw.ch_names}
+        algo_names = a_raw.ch_names
+        
+    # Load and Preprocess Signals
     p_file = os.path.join(data_folder, PHYSIOLOGICAL_DATA_SUBFOLDER, s_id, f"{p_id}_ses-{ses_id}.edf")
-    if not os.path.exists(p_file): p_file = os.path.join(data_folder, PHYSIOLOGICAL_DATA_SUBFOLDER, s_id, f"{p_id}.edf")
-    raw_signal_tensor = torch.zeros((11, 3000))
+    feats = {}
     if os.path.exists(p_file):
-        raw = mne.io.read_raw_edf(p_file, preload=True, verbose=False); raw.resample(100)
-        bus_data = get_robust_bus(raw); feats.update(extract_features_from_signals(bus_data, 100))
-        epoch = bus_data[:, :3000] if bus_data.shape[1] >= 3000 else np.pad(bus_data, ((0, 0), (0, 3000 - bus_data.shape[1])))
-        epoch = np.nan_to_num(epoch, nan=0.0); std_val = np.std(epoch)
-        epoch = (epoch - np.mean(epoch)) / std_val if std_val > 1e-6 else epoch - np.mean(epoch)
-        raw_signal_tensor = torch.tensor(epoch, dtype=torch.float32)
-    X_gbdt = pd.DataFrame([feats]).reindex(columns=model_dict["gbdt_feat_names"], fill_value=0)
-    prob_gbdt = gbdt.predict_proba(X_gbdt)[0][1]
-    X_dnn = pd.DataFrame([feats]).reindex(columns=meta['feature_names'], fill_value=0).values.astype(np.float32)
-    X_norm = [(X_dnn[0, i] - meta['means'].get(name, 0)) / meta['stds'].get(name, 1) for i, name in enumerate(meta['feature_names'])]
-    X_tensor = torch.tensor(X_norm, dtype=torch.float32).unsqueeze(0).to(next(mixer.parameters()).device)
-    with torch.no_grad():
-        ci_logit, _, _, _ = mixer(raw_signal_tensor.unsqueeze(0).to(X_tensor.device), X_tensor)
-        prob_dnn = torch.sigmoid(ci_logit).item()
-    final_prob = 0.6 * prob_dnn + 0.4 * prob_gbdt
-    return bool(final_prob >= 0.5), float(final_prob)
+        physio_data, physio_names = preprocess_edf(p_file, target_sfreq=100)
+        feats = get_all_features(physio_data, physio_names, algo_data, algo_names, demo)
+    
+    # Align to Training Distribution
+    full_df = pd.DataFrame([feats]).reindex(columns=all_feature_names, fill_value=0)
+    
+    if s_id in site_transformers:
+        full_df[numeric_cols] = site_transformers[s_id].transform(full_df[numeric_cols])
+    else:
+        full_df[numeric_cols] = global_qt.transform(full_df[numeric_cols])
+    
+    # Calculate inference BAI
+    full_df['BAI'] = actual_age - age_reg.predict(full_df[age_feats])
+    
+    # Screen
+    X_final = full_df[robust_features]
+    prob = clf.predict_proba(X_final)[0][1]
+    
+    return bool(prob >= 0.5), float(prob)
+
+def save_model(model_folder, model_dict):
+    joblib.dump(model_dict, os.path.join(model_folder, 'model.sav'))
