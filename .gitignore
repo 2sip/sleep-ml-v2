@@ -1,11 +1,33 @@
+# Environments
 .venv/
 __pycache__/
 *.pyc
-.pytest_cache/
+
+# Data & Caches
 data/
 cache/
-features.csv
-model_*/
-predictions_*/
-*.csv
 *.npy
+*.sav
+*.pt
+*.npz
+global_signal_cache/
+model_v*/
+predictions_*/
+model_master_final/model.sav
+
+# Logs
+*.log
+loso_log.txt
+loso_final_run.log
+
+# User Specific / Secrets
+.env
+docs/coding-instructions.md
+
+# Infrastructure
+terraform/.terraform/
+*.tfstate
+*.tfstate.backup
+
+# Testing
+.pytest_cache/
