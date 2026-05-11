@@ -1,3 +1,9 @@
+"""
+MIT License
+
+Copyright (c) 2026
+"""
+
 #!/usr/bin/env python
 
 # Please do *not* edit this script. We will discard any changes so that we can train the models consistently.

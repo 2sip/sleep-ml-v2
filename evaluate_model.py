@@ -1,3 +1,9 @@
+"""
+MIT License
+
+Copyright (c) 2026
+"""
+
 #!/usr/bin/env python
 
 # Do *not* edit this script. Changes will be discarded so that we can process the models consistently.
