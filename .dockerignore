@@ -17,7 +17,7 @@ loso_final_run.log
 !demographics.csv
 !all_patients_features.csv
 !team_code.py
-!src/helper_code.py
+!helper_code.py
 !train_model.py
 !run_model.py
 !evaluate_model.py
