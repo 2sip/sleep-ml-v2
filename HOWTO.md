@@ -48,18 +48,40 @@ To compute the final metrics (AUROC, AUPRC) using the Challenge's evaluation too
 
 ---
 
-## 4. Docker Build and Local Testing
-To verify the production environment exactly as it will run on the PhysioNet servers:
+## 4. Docker Build and Execution
+To verify the production environment exactly as it will run on the PhysioNet servers, use the following commands.
 
-### Build the Image
-\`docker build -t 2sip/sleep-ml-v2:latest .\`
+### A. Build the Image
+\`\`\`bash
+docker build -t 2sip/sleep-ml-v2:latest .
+\`\`\`
 
-### Run a Test Container
-\`docker run -it 2sip/sleep-ml-v2:latest /bin/bash\`
+### B. Run Training in Docker
+To train the model inside the container, you must mount your local data and model directories using the \`-v\` flag.
+\`\`\`bash
+docker run \\
+    -v /absolute/path/to/local/data:/physionet/data \\
+    -v /absolute/path/to/local/model:/physionet/model \\
+    2sip/sleep-ml-v2:latest \\
+    python train_model.py -d /physionet/data -m /physionet/model -v
+\`\`\`
 
-### Pull from Docker Hub
-Once the CI/CD pipeline completes, you can pull the official image:
-\`docker pull 2sip/sleep-ml-v2:latest\`
+### C. Run Inference in Docker
+To generate predictions, map an additional output directory.
+\`\`\`bash
+docker run \\
+    -v /absolute/path/to/local/data:/physionet/data \\
+    -v /absolute/path/to/local/model:/physionet/model \\
+    -v /absolute/path/to/local/output:/physionet/output \\
+    2sip/sleep-ml-v2:latest \\
+    python run_model.py -d /physionet/data -m /physionet/model -o /physionet/output -v
+\`\`\`
+
+### D. Verification (Interactive Shell)
+To inspect the environment manually:
+\`\`\`bash
+docker run -it 2sip/sleep-ml-v2:latest /bin/bash
+\`\`\`
 
 ---
 
@@ -67,3 +89,4 @@ Once the CI/CD pipeline completes, you can pull the official image:
 - **Sampling Rate**: All physiological signals are resampled to **100Hz** for consistency.
 - **Normalization**: The system utilizes **QuantileTransformers** saved within the model binary. If a new \`SiteID\` is encountered during inference, a global fallback transformer is applied.
 - **Input Dimensions**: Input EDFs are automatically padded or trimmed to exactly **8 hours**.
+- **Container Pathing**: Inside the container, always use \`/physionet/...\` paths for mounted volumes.
