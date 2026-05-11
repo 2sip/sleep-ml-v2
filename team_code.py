@@ -156,6 +156,11 @@ def train_model(data_folder, model_folder, verbose):
         'age_reg': global_age_reg,
         'age_feats': age_feats,
         'features': final_cols,
+def load_model(model_folder, verbose):
+    model_path = os.path.join(model_folder, 'model.sav')
+    if not os.path.exists(model_path):
+        raise FileNotFoundError(f"CRITICAL: Model file not found at {model_path}. You must run train_model.py first to generate this file.")
+    return joblib.load(model_path)
         'all_features': df.columns.tolist(),
         'transformers': site_transformers,
         'global_transformer': global_qt,
@@ -163,8 +168,6 @@ def train_model(data_folder, model_folder, verbose):
     }
     save_model(model_folder, model_dict)
 
-def load_model(model_folder, verbose):
-    return joblib.load(os.path.join(model_folder, 'model.sav'))
 
 def run_model(model_data, record, data_folder, verbose):
     """
