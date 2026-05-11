@@ -16,7 +16,28 @@ The project utilizes \`uv\` for lightning-fast, reproducible dependency manageme
 
 ---
 
-## 2. Running the Research Pipeline
+## 2. Obtaining Data
+The training data for the PhysioNet Challenge 2026 can be obtained from Kaggle:
+**Link**: [PhysioNet Challenge 2026 Data](https://www.kaggle.com/datasets/physionet/physionetchallenge2026data/data)
+
+### Data Directory Structure
+The scripts expect the data folder (e.g., \`/physionet/data\`) to point to the directory **immediately above** the \`training_set\` and \`supplementary_set\` directories.
+
+Example:
+\`\`\`
+/Users/2sip/sleep-data/
+├── training_set/
+│   ├── demographics.csv
+│   └── physiological_data/
+└── supplementary_set/
+    ├── demographics.csv
+    └── physiological_data/
+\`\`\`
+In this case, you would mount \`/Users/2sip/sleep-data\` to \`/physionet/data\`.
+
+---
+
+## 3. Running the Research Pipeline
 If you wish to reproduce the biomarker discovery and training phase locally:
 
 ### Step A: Data Preprocessing
@@ -33,7 +54,7 @@ Executes the training loop with Adversarial Pruning and Site-Wise Quantile Norma
 
 ---
 
-## 3. Official Challenge Execution
+## 4. Official Challenge Execution
 To run the model using the official PhysioNet Challenge framework (matching the final submission):
 
 ### Model Training
@@ -44,7 +65,7 @@ To run the model using the official PhysioNet Challenge framework (matching the 
 
 ---
 
-## 4. Docker Build and Execution
+## 5. Docker Build and Execution
 
 To ensure portability and competition compliance, the model runs inside a Docker container. You must **map** your local Mac directories to specific paths **inside** the container using the \`-v\` (volume) flag.
 
@@ -54,6 +75,8 @@ To ensure portability and competition compliance, the model runs inside a Docker
 | **Input Data** | \`/Users/2sip/sleep-data\` | \`/physionet/data\` |
 | **Model Weights**| \`/Users/2sip/sleep-models\` | \`/physionet/model\` |
 | **Predictions** | \`/Users/2sip/sleep-outputs\`| \`/physionet/output\` |
+
+**Note**: \`/physionet/data\` must point to the folder containing the \`training_set\` directory.
 
 ### B. Build the Image
 \`\`\`bash
@@ -89,7 +112,7 @@ docker run -it 2sip/sleep-ml-v2:latest /bin/bash
 
 ---
 
-## 5. Key Configuration Notes
+## 6. Key Configuration Notes
 - **Sampling Rate**: All physiological signals are resampled to **100Hz** for consistency.
 - **Normalization**: The system utilizes **QuantileTransformers** saved within the model binary. If a new \`SiteID\` is encountered during inference, a global fallback transformer is applied.
 - **Input Dimensions**: Input EDFs are automatically padded or trimmed to exactly **8 hours**.
