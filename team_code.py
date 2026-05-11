@@ -94,7 +94,7 @@ def train_model(data_folder, model_folder, verbose):
     ages = np.array(age_list)
     
     # 1. Site-Wise Quantile Normalization
-    X_norm = df.copy().astype(float)
+    X_norm = df.select_dtypes(include=[np.number]).astype(float)
     site_transformers = {}
     for s in sites.unique():
         mask = (sites == s)
