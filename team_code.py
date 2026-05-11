@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 import mne
 def resolve_data_folder(data_folder):
-    from src.helper_code import DEMOGRAPHICS_FILE
+    
     if os.path.exists(os.path.join(data_folder, DEMOGRAPHICS_FILE)): return data_folder
     for sub in ['training_set', 'supplementary_set']:
         sub_path = os.path.join(data_folder, sub)
