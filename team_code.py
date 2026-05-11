@@ -29,7 +29,7 @@ from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassif
 from sklearn.preprocessing import QuantileTransformer
 from tqdm import tqdm
 
-from helper_code import *
+from src.helper_code import *
 from src.preprocess import get_canonical_channels, apply_filters, preprocess_edf
 from src.features import get_all_features
 
