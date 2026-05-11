@@ -31,3 +31,4 @@ terraform/.terraform/
 
 # Testing
 .pytest_cache/
+docs/PRESENTATION_SLIDES.md
