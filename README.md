@@ -14,7 +14,7 @@ Our finalized architecture (Version 19 Breakthrough) utilizes an **Adversarial B
 ## Repository Structure
 - \`team_code.py\`: Core implementation of the robust training and inference algorithms.
 - \`src/\`: Specialized modules for signal preprocessing, feature engineering, and leakage detection.
-- \`model_master_final/\`: Contains the production-ready \`model.sav\` (v19) and performance reports.
+- \`model_folder/\`: Contains the production-ready \`model.sav\` (v19) and performance reports.
 - \`docs/\`: Detailed technical architecture and experimental reports.
 
 ## Performance Summary

@@ -40,9 +40,9 @@ The model runs inside a Docker container. You must **map** your local directorie
 ### A. Volume Mapping Logic
 | Resource | Your Local Path (Example) | Container Internal Path |
 | :--- | :--- | :--- |
-| **Input Data** | \`/home/pikachu/sleep-data\` | \`/physionet/data\` |
-| **Model Weights**| \`/home/pikachu/sleep-models\` | \`/physionet/model\` |
-| **Predictions** | \`/home/pikachu/sleep-outputs\`| \`/physionet/output\` |
+| **Input Data** | \`<absolute_path_to_local_folder>/sleep-data\` | \`/physionet/data\` |
+| **Model Weights**| \`<absolute_path_to_local_folder>/sleep-models\` | \`/physionet/model\` |
+| **Predictions** | \`<absolute_path_to_local_folder>/sleep-outputs\`| \`/physionet/output\` |
 
 **Note on Data Path**: \`/physionet/data\` should point to the directory containing the \`training_set\` and \`supplementary_set\` folders, or directly to one of those folders. The code automatically resolves the path to find \`demographics.csv\`.
 
@@ -54,8 +54,8 @@ docker build -t 2sip/sleep-ml-v2:latest .
 ### C. Run Training in Docker
 \`\`\`bash
 docker run \\
-    -v /home/pikachu/sleep-data:/physionet/data \\
-    -v /home/pikachu/sleep-models:/physionet/model \\
+    -v <absolute_path_to_local_folder>/sleep-data:/physionet/data \\
+    -v <absolute_path_to_local_folder>/sleep-models:/physionet/model \\
     2sip/sleep-ml-v2:latest \\
     python train_model.py -d /physionet/data -m /physionet/model -v
 \`\`\`
@@ -63,9 +63,9 @@ docker run \\
 ### D. Run Inference in Docker
 \`\`\`bash
 docker run \\
-    -v /home/pikachu/sleep-data:/physionet/data \\
-    -v /home/pikachu/sleep-models:/physionet/model \\
-    -v /home/pikachu/sleep-outputs:/physionet/output \\
+    -v <absolute_path_to_local_folder>/sleep-data:/physionet/data \\
+    -v <absolute_path_to_local_folder>/sleep-models:/physionet/model \\
+    -v <absolute_path_to_local_folder>/sleep-outputs:/physionet/output \\
     2sip/sleep-ml-v2:latest \\
     python run_model.py -d /physionet/data -m /physionet/model -o /physionet/output -v
 \`\`\`
