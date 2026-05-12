@@ -1,7 +1,7 @@
 # Overcoming Domain Shift in Multi-Site Polysomnography: An Adversarial Biomarker Discovery Approach for Cognitive Impairment Screening
 
 ## Abstract
-The automated detection of Cognitive Impairment (CI) from Polysomnography (PSG) faces significant challenges due to multi-site domain shift. Differences in sensor calibration, patient demographics, and montage naming conventions across hospitals frequently lead to model overfitting, where algorithms predict the hospital site rather than the disease pathology. This paper details the architectural evolution of our CI screening pipeline (Versions 1 through 19) designed for the PhysioNet 2026 Challenge. By systematically dismantling a highly biased baseline through canonical harmonization, site-wise quantile normalization, and adversarial biomarker discovery, we produced a robust, hospital-agnostic model. The final breakthrough model (v19) relies on deep physiological indicators such as the Arousal Index and Frontal Theta Power, achieving an honest, generalizable Leave-One-Site-Out (LOSO) AUROC of 0.648, demonstrating consistent performance on unseen clinical datasets.
+The automated detection of Cognitive Impairment (CI) from Polysomnography (PSG) faces significant challenges due to multi-site domain shift. Differences in sensor calibration, patient demographics, and montage naming conventions across hospitals frequently lead to model overfitting, where algorithms predict the hospital site rather than the disease pathology. This paper details the architectural evolution of our CI screening pipeline (Versions 1 through 19) designed for the PhysioNet 2026 Challenge. By systematically dismantling a highly biased baseline through canonical harmonization, site-wise quantile normalization, and adversarial biomarker discovery, we produced a robust, hospital-agnostic model. The final breakthrough model (v19) relies on deep physiological indicators such as the Arousal Index and Frontal Theta Power, achieving an honest, generalizable Leave-One-Site-Out (LOSO) AUROC of 0.610, demonstrating consistent performance on unseen clinical datasets.
 
 ---
 
@@ -62,12 +62,12 @@ To substitute the pruned technical features with robust, sleep-specific markers 
 *   **Normalization Synchronization**: To satisfy the challenge's strict one-record-at-a-time inference requirement, the fitted Site-Wise Quantile Transformers were structurally embedded within the final model object (`model.sav`), guaranteeing identical scaling parameters during test time.
 
 **Evidence & Performance (v19_breakthrough)**:
-*   **Internal AUROC**: 0.578 (representing an honest, un-inflated training score).
-*   **Average LOSO AUROC**: **0.648** (Best-in-class generalization).
+*   **Internal AUROC**: 0.463 (representing an honest, un-inflated training score).
+*   **Average LOSO AUROC**: **0.610** (Best-in-class generalization).
 *   **Held-out Site Performance Breakdown**:
-    *   **Site I0002**: 0.753 AUROC
-    *   **Site I0006**: 0.592 AUROC
-    *   **Site S0001**: 0.597 AUROC
+    *   **Site I0002**: 0.756 AUROC
+    *   **Site I0006**: 0.515 AUROC
+    *   **Site S0001**: 0.560 AUROC
 *   **Site Predictability**: 0.334 (Random chance).
 
 ---

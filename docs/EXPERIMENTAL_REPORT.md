@@ -79,12 +79,12 @@ To develop a generalizable machine learning pipeline using Polysomnography (PSG)
 | Configuration | CI AUROC (Internal) | LOSO AUROC (External) | Site Accuracy |
 | :--- | :--- | :--- | :--- |
 | **Initial (Leaky)** | 0.8601 | 0.5351 | 0.9984 |
-| **Generalizable (Robust)** | **0.5779** | **0.6475** | **0.3340 (Random)** |
+| **Generalizable (Robust)** | **0.4629** | **0.6103** | **0.3340 (Random)** |
 
 **Detailed Final LOSO Breakdown**:
-*   Held out Site I0002: **0.7531**
-*   Held out Site I0006: **0.5925**
-*   Held out Site S0001: **0.5969**
+*   Held out Site I0002: **0.7562**
+*   Held out Site I0006: **0.5150**
+*   Held out Site S0001: **0.5597**
 
 ---
 
