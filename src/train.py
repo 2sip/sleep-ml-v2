@@ -32,12 +32,10 @@ def train_baseline(X, y, groups):
     y_train, y_val = y.iloc[train_idx], y.iloc[val_idx]
     
     # Standard scaling is critical for L1 regularization performance
-    model = Pipeline([
-      ('scaler', StandardScaler()), 
-      ('clf', LogisticRegression(l1_ratio=1.0, solver='liblinear', max_iter=1000, random_state=42))
-    ])
+    model = HistGradientBoostingClassifier(random_state=42)
+    
     model.fit(X_train, y_train)
-    scores.append(roc_auc_score(y_val, model.predict_proba(X_val)[:, 1]))
+    scores.append(roc_auc_score(y_val, model.predict_proba(X_val)[:, 1)
   return np.mean(scores), np.std(scores)
 
 def train_gbdt(X, y, groups):
@@ -53,7 +51,7 @@ def train_gbdt(X, y, groups):
     
     model = HistGradientBoostingClassifier(random_state=42)
     model.fit(X_train, y_train)
-    scores.append(roc_auc_score(y_val, model.predict_proba(X_val)[:, 1]))
+    scores.append(roc_auc_score(y_val, model.predict_proba(X_val)[:, 1)
   return np.mean(scores), np.std(scores)
 
 def train_loso(X, y, sites):
@@ -75,12 +73,10 @@ def train_loso(X, y, sites):
       print(f"Skipping {site_out} - only one class in test set.")
       continue
       
-    model = Pipeline([
-      ('scaler', StandardScaler()), 
-      ('clf', LogisticRegression(l1_ratio=1.0, solver='liblinear', max_iter=1000, random_state=42))
-    ])
+    model = HistGradientBoostingClassifier(random_state=42)
+    
     model.fit(X_train, y_train)
-    auc = roc_auc_score(y_val, model.predict_proba(X_val)[:, 1])
+    auc = roc_auc_score(y_val, model.predict_proba(X_val)[:, 1
     print(f"Held out Site: {site_out:10} | AUROC: {auc:.4f}")
     scores.append(auc)
   return np.mean(scores), np.std(scores)
@@ -97,7 +93,7 @@ def normalize_within_sites(X, sites):
     if mask.sum() < 10: continue
     # Warp distribution to normal
     qt = QuantileTransformer(output_distribution='normal', n_quantiles=min(mask.sum(), 100), random_state=42)
-    X_norm.loc[mask] = qt.fit_transform(X.loc[mask])
+    X_norm.loc[mask] = qt.fit_transform(X.loc[mask
   return X_norm.fillna(0)
 
 def discover_generalizable_biomarkers(X, y, sites):
@@ -117,10 +113,10 @@ def discover_generalizable_biomarkers(X, y, sites):
     # Check solo cross-site performance
     loso_scores = []
     for train_idx, val_idx in logo.split(X[[col]], y, sites):
-      if len(np.unique(y.iloc[val_idx])) < 2: continue
+      if len(np.unique(y.iloc[val_idx) < 2: continue
       model = LogisticRegression(max_iter=100, solver='liblinear')
-      model.fit(X.iloc[train_idx][[col]], y.iloc[train_idx])
-      loso_scores.append(roc_auc_score(y.iloc[val_idx], model.predict_proba(X.iloc[val_idx][[col]])[:, 1]))
+      model.fit(X.iloc[train_idx][[col]], y.iloc[train_idx
+      loso_scores.append(roc_auc_score(y.iloc[val_idx], model.predict_proba(X.iloc[val_idx][[col][:, 1)
     
     avg_loso = np.mean(loso_scores) if loso_scores else 0.5
     
@@ -145,17 +141,17 @@ if __name__ == "__main__":
   
   # Load and clean training data
   df = pd.read_csv(args.feature_file)
-  df = df.dropna(subset=['Cognitive_Impairment'])
+  df = df.dropna(subset=['Cognitive_Impairment'
   df['Cognitive_Impairment'] = df['Cognitive_Impairment'].map({'True': 1, 'False': 0, True: 1, False: 0, '1': 1, '0': 0, 1: 1, 0: 0})
-  df = df.dropna(subset=['Cognitive_Impairment'])
+  df = df.dropna(subset=['Cognitive_Impairment'
   y = df['Cognitive_Impairment'].astype(int)
 
   # Column filtering
   drop_cols = ['Cognitive_Impairment', 'PatientID', 'SiteID', 'BDSPPatientID', 'BidsFolder', 'CreationTime', 'Last_Known_Visit_Date', 'SessionID']
   sites = df['SiteID']
-  X = df.drop(columns=[c for c in drop_cols if c in df.columns])
+  X = df.drop(columns=[c for c in drop_cols if c in df.columns
   X = pd.get_dummies(X, columns=[c for c in ['Sex', 'Race', 'Ethnicity'] if c in X.columns], drop_first=True)
-  X = X.select_dtypes(include=[np.number]).fillna(0).astype(float)
+  X = X.select_dtypes(include=[np.number.fillna(0).astype(float)
   
   # Step 1: Mitigate domain offsets
   X_norm = normalize_within_sites(X, sites)
