@@ -13,7 +13,7 @@ import glob
 import numpy as np
 import pandas as pd
 import mne
-from src.features import get_all_features
+from features import get_all_features
 import argparse
 
 def load_caisr_data(data_dir, subset, site, bids_folder):
