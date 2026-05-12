@@ -78,5 +78,5 @@ To satisfy the one-record-at-a-time inference requirement:
 | Metric | Result | Reliability |
 | :--- | :---: | :--- |
 | **Internal AUROC** | 1.000 | Overfit/Memorized |
-| **LOSO AUROC** | **0.648** | **Generalizable (Honest)** |
+| **LOSO AUROC** | **0.610** | **Generalizable (Honest)** |
 | **Site Predictability** | 0.334 | Random (Success) |
