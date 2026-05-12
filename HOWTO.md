@@ -71,29 +71,40 @@ docker run \\
     python run_model.py -d /physionet/data -m /physionet/model -o /physionet/output -v
 \`\`\`
 
-### E. Run LOSO Evaluation in Docker
-To perform the **Leave-One-Site-Out (LOSO)** validation inside the container to verify generalizability across hospitals:
+---
+
+## 5. Research Validation & LOSO
+
+Beyond official training, this repository provides a dedicated **Leave-One-Site-Out (LOSO)** evaluation framework. 
+
+### Why provide LOSO?
+In clinical machine learning, models often overfit to the technical artifacts of a specific hospital (e.g., sensor brands, montage types). **LOSO is the "Ultimate Stress Test"** for generalizability. It proves that the model learns actual biological markers that work on hospitals it has never seen before—mimicking how the competition judges will evaluate your model on hidden data.
+
+### Step 1: Generate the Feature Table
+Before running LOSO, you must process the raw EDF files into a master feature table.
 \`\`\`bash
 docker run \\
     -v <absolute_path_to_local_folder>/sleep-data:/physionet/data \\
     2sip/sleep-ml-v2:latest \\
-    python src/train.py --feature_file /physionet/data/training_set/all_patients_features.csv
+    python src/extract_features.py --data_dir /physionet/data --output /physionet/data/all_patients_features.csv
 \`\`\`
-**Note**: This requires \`all_patients_features.csv\` to exist in your mounted data folder.
 
-### F. Manual Debugging
-To enter the container and inspect the environment:
+### Step 2: Run LOSO Evaluation
+Execute the cross-site validation loop using the generated feature table.
 \`\`\`bash
-docker run -it 2sip/sleep-ml-v2:latest /bin/bash
+docker run \\
+    -v <absolute_path_to_local_folder>/sleep-data:/physionet/data \\
+    2sip/sleep-ml-v2:latest \\
+    python src/train.py --feature_file /physionet/data/all_patients_features.csv
 \`\`\`
 
 ---
 
-## 5. Troubleshooting & Key Notes
+## 6. Troubleshooting & Key Notes
 
 ### Common Errors
 *   **FileNotFoundError: [Errno 2] No such file or directory: '/physionet/model/model.sav'**:
-    *   This is now handled by auto-resolution logic. Ensure that your mounted \`/physionet/data\` folder contains \`demographics.csv\` OR has a subfolder (like \`training_set/\`) that contains it.
+    *   This happens if you attempt inference before training. You must run \`train_model.py\` first.
 *   **Mismatched Output Paths**:
     *   Ensure the path after the colon in your volume mount (e.g., \`...:/physionet/output\`) is **exactly identical** to the path provided to the \`-o\` flag.
 
