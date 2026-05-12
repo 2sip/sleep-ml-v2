@@ -92,7 +92,7 @@ def resolve_data_folder(data_folder):
     ages = np.array(age_list)
     
     # 1. Site-Wise Quantile Normalization
-    X_norm = df.select_dtypes(include=[np.number]).astype(float)
+    X_norm = df.select_dtypes(include=[np.number]).astype(float).copy()
     site_transformers = {}
     for s in sites.unique():
         mask = (sites == s)
@@ -208,7 +208,7 @@ def run_model(model_data, record, data_folder, verbose):
         feats = get_all_features(physio_data, physio_names, algo_data, algo_names, demo)
     
     # Align to Training Distribution
-    full_df = pd.DataFrame([feats]).reindex(columns=all_feature_names, fill_value=0)
+    full_df = pd.DataFrame([feats]).reindex(columns=all_feature_names, fill_value=0).copy()
     
     if s_id in site_transformers:
         full_df[numeric_cols] = site_transformers[s_id].transform(full_df[numeric_cols])
