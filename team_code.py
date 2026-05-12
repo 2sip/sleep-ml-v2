@@ -139,7 +139,8 @@ def resolve_data_folder(data_folder):
     # JAMA Sun et al. - Predict age from spectral slowing features
     age_feats = [c for c in final_cols if 'rel_power' in c or 'slowing' in c]
     global_age_reg = Ridge(alpha=10.0).fit(X_norm[age_feats], ages)
-    X_norm['BAI'] = ages - global_age_reg.predict(X_norm[age_feats])
+    X_norm = X_norm.copy()
+    X_norm["BAI"] = ages - global_age_reg.predict(X_norm[age_feats])
     
     if 'BAI' not in final_cols:
         final_cols.append('BAI')
@@ -216,7 +217,8 @@ def run_model(model_data, record, data_folder, verbose):
         full_df[numeric_cols] = global_qt.transform(full_df[numeric_cols])
     
     # Calculate inference BAI
-    full_df['BAI'] = actual_age - age_reg.predict(full_df[age_feats])
+    full_df = full_df.copy()
+    full_df["BAI"] = actual_age - age_reg.predict(full_df[age_feats])
     
     # Screen
     X_final = full_df[robust_features]
