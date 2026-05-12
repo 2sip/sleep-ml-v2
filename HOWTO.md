@@ -52,6 +52,7 @@ docker build -t 2sip/sleep-ml-v2:latest .
 \`\`\`
 
 ### C. Run Training in Docker
+The following command maps your local directories and starts training. This will generate the \`model.sav\` file in your local \`sleep-models\` folder.
 \`\`\`bash
 docker run \\
     -v <absolute_path_to_local_folder>/sleep-data:/physionet/data \\
@@ -70,17 +71,34 @@ docker run \\
     python run_model.py -d /physionet/data -m /physionet/model -o /physionet/output -v
 \`\`\`
 
+### E. Run LOSO Evaluation in Docker
+To perform the **Leave-One-Site-Out (LOSO)** validation inside the container to verify generalizability across hospitals:
+\`\`\`bash
+docker run \\
+    -v <absolute_path_to_local_folder>/sleep-data:/physionet/data \\
+    2sip/sleep-ml-v2:latest \\
+    python src/train.py --feature_file /physionet/data/training_set/all_patients_features.csv
+\`\`\`
+**Note**: This requires \`all_patients_features.csv\` to exist in your mounted data folder.
+
+### F. Manual Debugging
+To enter the container and inspect the environment:
+\`\`\`bash
+docker run -it 2sip/sleep-ml-v2:latest /bin/bash
+\`\`\`
+
 ---
 
 ## 5. Troubleshooting & Key Notes
 
 ### Common Errors
-*   **FileNotFoundError: [Errno 2] No such file or directory: '/physionet/data/demographics.csv'**:
+*   **FileNotFoundError: [Errno 2] No such file or directory: '/physionet/model/model.sav'**:
     *   This is now handled by auto-resolution logic. Ensure that your mounted \`/physionet/data\` folder contains \`demographics.csv\` OR has a subfolder (like \`training_set/\`) that contains it.
 *   **Mismatched Output Paths**:
-    *   Ensure the path after the colon in your volume mount (\`: /physionet/output\`) is **exactly identical** to the path provided to the \`-o\` flag.
+    *   Ensure the path after the colon in your volume mount (e.g., \`...:/physionet/output\`) is **exactly identical** to the path provided to the \`-o\` flag.
 
 ### Configuration
 - **Sampling Rate**: All physiological signals are resampled to **100Hz**.
 - **Normalization**: The system utilizes **QuantileTransformers** saved within the model binary.
 - **Input Dimensions**: Input EDFs are automatically padded or trimmed to exactly **8 hours**.
+- **Important**: Always use **absolute paths** when using the \`-v\` flag in Docker.
