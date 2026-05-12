@@ -5,111 +5,85 @@ This document provides step-by-step instructions for reproducing the results of 
 ## 1. Environment Setup
 The project utilizes \`uv\` for lightning-fast, reproducible dependency management.
 
-1. **Install uv** (if not already present):
-   \`curl -LsSf https://astral.sh/uv/install.sh | sh\`
-
-2. **Initialize Environment**:
-   \`uv venv && source .venv/bin/activate\`
-
-3. **Install Dependencies**:
-   \`uv pip install -r requirements.txt\`
+1. **Install uv**: \`curl -LsSf https://astral.sh/uv/install.sh | sh\`
+2. **Initialize Environment**: \`uv venv && source .venv/bin/activate\`
+3. **Install Dependencies**: \`uv pip install -r requirements.txt\`
 
 ---
 
 ## 2. Obtaining Data
-The training data for the PhysioNet Challenge 2026 can be obtained from Kaggle:
-**Link**: [PhysioNet Challenge 2026 Data](https://www.kaggle.com/datasets/physionet/physionetchallenge2026data/data)
+Training data can be obtained from Kaggle: [PhysioNet Challenge 2026 Data](https://www.kaggle.com/datasets/physionet/physionetchallenge2026data/data)
 
 ---
 
-## 3. Official Challenge Execution
+## 3. The Research Pipeline (Standard Step-by-Step)
 
-### Model Training
-**Command**: \`uv run python3 train_model.py -d <data_folder> -m <model_folder> -v\`
-**Note**: The \`<data_folder>\` is the directory containing \`demographics.csv\`.
+To perform research validation (like LOSO), you must follow three distinct phases. If using Docker, ensure you mount a persistent **cache** directory so data is not lost between steps.
 
-### Model Inference
-**Command**: \`uv run python3 run_model.py -d <data_folder> -m <model_folder> -o <output_folder> -v\`
-
----
-
-## 4. Docker Build and Execution
-
-The model runs inside a Docker container. You must **map** your local directories to specific paths **inside** the container using the \`-v\` flag.
-
-### A. Volume Mapping Logic
-| Resource | Your Local Path (Example) | Container Internal Path |
-| :--- | :--- | :--- |
-| **Input Data** | \`<absolute_path_to_local_folder>/sleep-data\` | \`/physionet/data\` |
-| **Model Weights**| \`<absolute_path_to_local_folder>/sleep-models\` | \`/physionet/model\` |
-| **Predictions** | \`<absolute_path_to_local_folder>/sleep-outputs\`| \`/physionet/output\` |
-
-**Note on Data Path**: \`/physionet/data\` should point to the directory containing the \`training_set\` and \`supplementary_set\` folders, or directly to one of those folders. The code automatically resolves the path to find \`demographics.csv\`.
-
-### B. Build the Image
+### Phase 1: Preprocessing (Raw EDF -> Standardized NPZ)
+Standardizes signals to 100Hz, applies clinical filters, and pads to 8 hours.
 \`\`\`bash
-docker build -t 2sip/sleep-ml-v2:latest .
+docker run \
+    -v <absolute_path_to_data>:/physionet/data \
+    -v <absolute_path_to_cache>:/physionet/cache \
+    2sip/sleep-ml-v2:latest \
+    python src/preprocess.py --data_dir /physionet/data --cache_dir /physionet/cache
 \`\`\`
 
-### C. Run Training in Docker
-The following command maps your local directories and starts training. This will generate the \`model.sav\` file in your local \`sleep-models\` folder.
+### Phase 2: Feature Extraction (NPZ -> Features CSV)
+Calculates all biological biomarkers and consolidates them into a master table.
 \`\`\`bash
-docker run \\
-    -v <absolute_path_to_local_folder>/sleep-data:/physionet/data \\
-    -v <absolute_path_to_local_folder>/sleep-models:/physionet/model \\
-    2sip/sleep-ml-v2:latest \\
-    python train_model.py -d /physionet/data -m /physionet/model -v
+docker run \
+    -v <absolute_path_to_data>:/physionet/data \
+    -v <absolute_path_to_cache>:/physionet/cache \
+    2sip/sleep-ml-v2:latest \
+    python src/extract_features.py --data_dir /physionet/data --cache_dir /physionet/cache --output /physionet/data/all_patients_features.csv
 \`\`\`
 
-### D. Run Inference in Docker
+### Phase 3: LOSO Validation (CSV -> Metrics)
+Runs the Leave-One-Site-Out loop to verify hospital-agnostic performance.
 \`\`\`bash
-docker run \\
-    -v <absolute_path_to_local_folder>/sleep-data:/physionet/data \\
-    -v <absolute_path_to_local_folder>/sleep-models:/physionet/model \\
-    -v <absolute_path_to_local_folder>/sleep-outputs:/physionet/output \\
-    2sip/sleep-ml-v2:latest \\
-    python run_model.py -d /physionet/data -m /physionet/model -o /physionet/output -v
-\`\`\`
-
----
-
-## 5. Research Validation & LOSO
-
-Beyond official training, this repository provides a dedicated **Leave-One-Site-Out (LOSO)** evaluation framework. 
-
-### Why provide LOSO?
-In clinical machine learning, models often overfit to the technical artifacts of a specific hospital (e.g., sensor brands, montage types). **LOSO is the "Ultimate Stress Test"** for generalizability. It proves that the model learns actual biological markers that work on hospitals it has never seen before—mimicking how the competition judges will evaluate your model on hidden data.
-
-### Step 1: Generate the Feature Table
-Before running LOSO, you must process the raw EDF files into a master feature table.
-\`\`\`bash
-docker run \\
-    -v <absolute_path_to_local_folder>/sleep-data:/physionet/data \\
-    2sip/sleep-ml-v2:latest \\
-    python src/extract_features.py --data_dir /physionet/data --output /physionet/data/all_patients_features.csv
-\`\`\`
-
-### Step 2: Run LOSO Evaluation
-Execute the cross-site validation loop using the generated feature table.
-\`\`\`bash
-docker run \\
-    -v <absolute_path_to_local_folder>/sleep-data:/physionet/data \\
-    2sip/sleep-ml-v2:latest \\
+docker run \
+    -v <absolute_path_to_data>:/physionet/data \
+    2sip/sleep-ml-v2:latest \
     python src/train.py --feature_file /physionet/data/all_patients_features.csv
 \`\`\`
 
 ---
 
-## 6. Troubleshooting & Key Notes
+## 4. Official Challenge Execution (Production)
 
-### Common Errors
-*   **FileNotFoundError: [Errno 2] No such file or directory: '/physionet/model/model.sav'**:
-    *   This happens if you attempt inference before training. You must run \`train_model.py\` first.
-*   **Mismatched Output Paths**:
-    *   Ensure the path after the colon in your volume mount (e.g., \`...:/physionet/output\`) is **exactly identical** to the path provided to the \`-o\` flag.
+The official scripts combine the above logic into unified commands as required by the judges.
 
-### Configuration
-- **Sampling Rate**: All physiological signals are resampled to **100Hz**.
-- **Normalization**: The system utilizes **QuantileTransformers** saved within the model binary.
-- **Input Dimensions**: Input EDFs are automatically padded or trimmed to exactly **8 hours**.
-- **Important**: Always use **absolute paths** when using the \`-v\` flag in Docker.
+### Model Training
+\`\`\`bash
+docker run \
+    -v <absolute_path_to_data>:/physionet/data \
+    -v <absolute_path_to_model>:/physionet/model \
+    2sip/sleep-ml-v2:latest \
+    python train_model.py -d /physionet/data -m /physionet/model -v
+\`\`\`
+
+### Model Inference
+\`\`\`bash
+docker run \
+    -v <absolute_path_to_data>:/physionet/data \
+    -v <absolute_path_to_model>:/physionet/model \
+    -v <absolute_path_to_output>:/physionet/output \
+    2sip/sleep-ml-v2:latest \
+    python run_model.py -d /physionet/data -m /physionet/model -o /physionet/output -v
+\`\`\`
+
+---
+
+## 5. Directory Mounting Tips
+- **Root Mounting**: Ideally, map the parent directory that contains the \`training_set\` folder. The code will automatically resolve the subdirectories.
+- **Cache Persistence**: In research mode, always map a local folder to \`/physionet/cache\` to reuse preprocessed signals.
+- **Absolute Paths**: Docker requires absolute paths for the \`-v\` flag (e.g., \`/home/user/data\` instead of \`./data\`).
+
+---
+
+## 6. Key Configuration Notes
+- **Sampling Rate**: Resampled to 100Hz for all signals.
+- **Input Dimensions**: Records are standardized to exactly 8 hours.
+- **Site-Blindness**: Model uses Site-Wise Quantile Normalization and Adversarial Pruning.
