@@ -12,7 +12,7 @@ import os
 import joblib
 import numpy as np
 import pandas as pd
-
+import mne
 from scipy.signal import resample
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.model_selection import LeaveOneGroupOut, cross_val_score
@@ -25,6 +25,13 @@ from helper_code import *
 from src.preprocess import get_canonical_channels, apply_filters, preprocess_edf
 from src.features import get_all_features
 
+def resolve_data_folder(data_folder):
+    if os.path.exists(os.path.join(data_folder, DEMOGRAPHICS_FILE)): return data_folder
+    for sub in ['training_set', 'supplementary_set']:
+        sub_path = os.path.join(data_folder, sub)
+        if os.path.exists(os.path.join(sub_path, DEMOGRAPHICS_FILE)): return sub_path
+    return data_folder
+
 # --- Training ---
 
 def train_model(data_folder, model_folder, verbose):
@@ -35,12 +42,6 @@ def train_model(data_folder, model_folder, verbose):
     1. Extract comprehensive clinical biomarkers (Spectral, Deep, Autonomic).
     2. Synchronize Site-Wise Quantile Normalization.
     3. Perform Adversarial Biomarker Discovery (ABD):
-def resolve_data_folder(data_folder):
-    if os.path.exists(os.path.join(data_folder, DEMOGRAPHICS_FILE)): return data_folder
-    for sub in ['training_set', 'supplementary_set']:
-        sub_path = os.path.join(data_folder, sub)
-        if os.path.exists(os.path.join(sub_path, DEMOGRAPHICS_FILE)): return sub_path
-    return data_folder
        - Ban features that predict Site ID with > 45% accuracy.
        - Select features with LOSO AUROC > 0.51.
     4. Fit Brain-Age Index (BAI) regressor for hardware-invariant screening.
@@ -155,11 +156,6 @@ def resolve_data_folder(data_folder):
         'age_reg': global_age_reg,
         'age_feats': age_feats,
         'features': final_cols,
-def load_model(model_folder, verbose):
-    model_path = os.path.join(model_folder, 'model.sav')
-    if not os.path.exists(model_path):
-        raise FileNotFoundError(f"CRITICAL: Model file not found at {model_path}. You must run train_model.py first to generate this file.")
-    return joblib.load(model_path)
         'all_features': df.columns.tolist(),
         'transformers': site_transformers,
         'global_transformer': global_qt,
@@ -167,6 +163,11 @@ def load_model(model_folder, verbose):
     }
     save_model(model_folder, model_dict)
 
+def load_model(model_folder, verbose):
+    model_path = os.path.join(model_folder, 'model.sav')
+    if not os.path.exists(model_path):
+        raise FileNotFoundError(f"CRITICAL: Model file not found at {model_path}. You must run train_model.py first to generate this file.")
+    return joblib.load(model_path)
 
 def run_model(model_data, record, data_folder, verbose):
     """
