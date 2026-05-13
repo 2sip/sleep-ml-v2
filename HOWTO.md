@@ -27,7 +27,7 @@ docker run \
     -v <absolute_path_to_data>:/physionet/data \
     -v <absolute_path_to_cache>:/physionet/cache \
     2sip/sleep-ml-v2:latest \
-    python src/preprocess.py --data_dir /physionet/data --cache_dir /physionet/cache
+    python3 src/preprocess.py --data_dir /physionet/data --cache_dir /physionet/cache
 \`\`\`
 
 ### Phase 2: Feature Extraction (NPZ -> Features CSV)
@@ -37,7 +37,7 @@ docker run \
     -v <absolute_path_to_data>:/physionet/data \
     -v <absolute_path_to_cache>:/physionet/cache \
     2sip/sleep-ml-v2:latest \
-    python src/extract_features.py --data_dir /physionet/data --cache_dir /physionet/cache --output /physionet/data/all_patients_features.csv
+    python3 src/extract_features.py --data_dir /physionet/data --cache_dir /physionet/cache --output /physionet/data/all_patients_features.csv
 \`\`\`
 
 ### Phase 3: LOSO Validation (CSV -> Metrics)
@@ -46,7 +46,7 @@ Runs the Leave-One-Site-Out loop to verify hospital-agnostic performance.
 docker run \
     -v <absolute_path_to_data>:/physionet/data \
     2sip/sleep-ml-v2:latest \
-    python src/train.py --feature_file /physionet/data/all_patients_features.csv
+    python3 src/train.py --feature_file /physionet/data/all_patients_features.csv
 \`\`\`
 
 ---
