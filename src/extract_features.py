@@ -4,7 +4,7 @@ Copyright (c) 2026
 Consolidates signal cache into a master feature CSV.
 """
 import os, glob, numpy as np, pandas as pd, mne, argparse
-from src.features import get_all_features
+from features import get_all_features
 
 def load_caisr_data(data_dir, site, bids_folder):
     # Try all common paths for annotations
