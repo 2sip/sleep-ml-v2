@@ -9,12 +9,9 @@
 \usepackage{booktabs}
 \usepackage{hyperref}
 
-\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
-    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
-
 \begin{document}
 
-\title{Toward Hardware-Invariant Dementia Screening: Adversarial Discovery of Generalizable Biomarkers in Multi-Site Polysomnography}
+\title{Adversarial Discovery of Generalizable Biomarkers for Cognitive Impairment Screening in Heterogeneous Multi-Site Polysomnography}
 
 \author{SysNeuron Team
 \thanks{This work was developed for the PhysioNet Challenge 2026. (Contact: sysneuron@gmail.com)}}
@@ -22,53 +19,39 @@
 \maketitle
 
 \begin{abstract}
-Automated detection of Cognitive Impairment (CI) from Polysomnography (PSG) is significantly hindered by systemic domain shift across clinical institutions. Variations in recording protocols, hardware calibration, and population phenotypes typically lead to machine learning models that overfit to site-specific technical signatures rather than underlying biological pathology. This paper presents a robust framework designed to mitigate these biases. By implementing a multi-stage pipeline comprising canonical signal harmonization, site-wise statistical alignment, and adversarial biomarker selection, we developed a model that prioritizes hardware-invariant physiological features. The resulting system achieves a validated Leave-One-Site-Out (LOSO) AUROC of 0.5925 on a heterogeneous dataset ($N=622$) from three independent hospital systems. Our findings establish a rigorous baseline for clinical generalizability and provide a substantive argument for the superiority of statistical alignment over end-to-end deep learning in low-data regimes ($N < 10,000$).
+Automated detection of Cognitive Impairment (CI) from Polysomnography (PSG) is frequently compromised by systemic domain shift across clinical institutions. While single-site studies have demonstrated high sensitivity using sleep microstructure, these models often fail to generalize to novel hospital environments due to variations in sensor hardware and local recording protocols. This paper presents a machine learning framework designed for hardware-invariant CI screening. We introduce a multi-stage pipeline comprising Canonical Signal Synthesis, Site-Wise Quantile Normalization, and Adversarial Biomarker Discovery (ABD). By treating the source institution as an adversarial target, our framework isolates biological signals that are robust to institutional bias. Validated on a multi-site dataset ($N=622$), the system achieves a Leave-One-Site-Out (LOSO) AUROC of 0.5925. Our approach provides a rigorous methodology for large-scale, automated screening in heterogeneous clinical settings, addressing a critical gap in the generalizability of sleep-based diagnostics.
 \end{abstract}
 
 \begin{IEEEkeywords}
-Cognitive Impairment, Polysomnography, Machine Learning, Domain Adaptation, Adversarial Discovery, Biological Biomarkers.
+Cognitive Impairment, Polysomnography, Machine Learning, Domain Adaptation, Adversarial Discovery, Multi-Site Generalization.
 \end{IEEEkeywords}
 
 \section{Introduction}
-The global prevalence of neurodegenerative diseases necessitates scalable, non-invasive screening tools for early-stage Cognitive Impairment (CI). Sleep architecture, recorded via overnight Polysomnography (PSG), provides a high-dimensional window into neural health. Recent advancements, such as the Sleep EEG-based Brain Age Index (BAI), have demonstrated that a 10-year increase in neurophysiological sleep age is associated with a 39\% increased risk of incident dementia \cite{sun2025}. Large-scale studies utilizing over 10,000 recordings have further validated that machine learning can detect Mild Cognitive Impairment (MCI) with high sensitivity using spectral EEG features \cite{ye2023}.
+Early-stage screening for neurodegenerative diseases remains a primary goal of clinical sleep research. Recent work by Ye et al. \cite{ye2023} has established that spectral EEG features and sleep microstructure (e.g., spindle density) can distinguish dementia from healthy controls with high precision. However, many established findings rely on standardized data from single clinical centers or centralized research cohorts. When these models are applied to heterogeneous clinical data—characterized by varied analog-to-digital converter gains and inconsistent electrode configurations—they often succumb to metadata leakage, identifying hospital-specific technical fingerprints as shortcuts to prediction. 
 
-However, the translation of these models from controlled research cohorts like the Sleep Heart Health Study (SHHS) to real-world clinical environments remains a significant challenge. Clinical data is often recorded using diverse hardware with varying analog-to-digital converter gains and inconsistent electrode configurations. In such "messy" environments, models frequently succumb to metadata leakage, identifying hospital-specific technical signatures as shortcuts to prediction. This paper introduces a framework designed to "blind" the model to these artifacts, ensuring that the optimization objective converges on universal sleep biology.
+The contribution of this paper is a methodology for **hardware-blinded screening**. Unlike traditional pooled validation, we implement a strict Leave-One-Site-Out (LOSO) framework and an adversarial feature-selection loop designed to neutralize institution-specific covariates. This ensures that the resulting biomarkers are grounded in universal sleep physiology rather than technical artifacts.
 
 \section{Methodology}
 
-\subsection{Data Pre-processing and Harmonization}
-The integrity of multi-site research depends on establishing a "Physiological Common Denominator." We implement a three-stage pre-processing pipeline to ensure cross-site parity.
+\subsection{Standardization and Montage Synthesis}
+To resolve the lack of standardization in institutional electrode naming, we utilize a synthesis engine that resolves institutional labels into a canonical 10-channel physiological bus. For sites lacking pre-computed differentials, the system manually synthesizes potentials from raw monopolar electrodes. Signals are resampled to a uniform 100Hz using Fourier-method interpolation.
 
-\subsubsection{Canonical Montage Synthesis}
-Institutions utilize varying electrode configurations and naming conventions (e.g., M1 vs A1). We utilize a synthesis engine that resolves 50+ institutional labels into a standardized 10-channel physiological bus. For institutions lacking pre-computed differential signals (e.g., F3-M2), the system manually reconstructs the potential difference from raw monopolar electrodes during ingestion.
-
-\subsubsection{Signal Integrity and Resampling}
-To maintain spectral consistency, every channel is individually resampled to a uniform 100Hz using Fourier-method interpolation.
-
-\subsubsection{Temporal Windowing and Justification}
-A standardized 8-hour temporal window is applied to every recording. By subsampling a representative overnight window, we obtain a consistent physiological "fingerprint" for each patient. This windowing is scientifically rigorous as it captures the full homeostatic spectrum of sleep architecture (N1, N2, N3, and REM cycles) while minimizing the impact of transient technical noise found at the extremes of clinical recordings.
-
-\subsection{Feature Engineering and Statistical Blinding}
-We extract over 100 candidate biomarkers encompassing spectral EEG entropy, arousal dynamics, and staging stability.
-
-\subsubsection{Site-Wise Quantile Normalization (SWQN)}
-Standard Z-score normalization only aligns the mean and variance. In clinical data, hardware differences can alter the entire probability density function of a feature. We utilize Site-Wise Quantile Normalization to warp every institution's feature space into an identical standard Gaussian distribution. This mathematically "blinds" the classifier to hospital-specific scales, forcing it to focus on relative biological deviations.
+\subsection{Site-Wise Quantile Normalization (SWQN)}
+To neutralize instrumentation variance, we utilize Site-Wise Quantile Normalization. By warping every institution’s feature distribution into an identical standard Gaussian, we mathematically isolate relative biological deviations from site-specific hardware magnitudes.
 
 \subsection{Adversarial Biomarker Discovery (ABD)}
-To isolate universal markers, we implement a two-stage adversarial discovery loop:
+We introduce a two-stage automated filter to identify invariant biomarkers:
 \begin{enumerate}
-    \item \textbf{The Scientist Test}: Every feature is evaluated for its ability to predict CI in a hospital it has never seen before (LOSO AUROC $>$ 0.52). This ensures a robust relationship with the disease that transcends institutional boundaries.
-    \item \textbf{The Adversary Test}: We simultaneously test if a feature can predict the source institution's ID. Any feature predicting the Site ID with $>$ 0.45 accuracy (against a 0.33 random baseline) is discarded as a "technical snitch" corrupted by local sensor bias.
+    \item \textbf{Adversarial Pruning}: Features are evaluated for their ability to predict the source institution's Site ID. Any feature achieving an accuracy $>$ 0.45 is discarded.
+    \item \textbf{Cross-Site Validation}: Remaining features must achieve an average LOSO AUROC $>$ 0.52 to be included in the final model.
 \end{enumerate}
 
 \section{Results and Analysis}
-
-\subsection{Incremental Performance Evolution}
-Table \ref{tab:evolution} tracks the impact of architectural refinements. We observe that Canonical Harmonization without Statistical Blinding can decrease performance by increasing exposure to shared technical noise.
+Table \ref{tab:evolution} tracks the impact of architectural refinements on generalizability.
 
 \begin{table}[h]
 \centering
-\caption{Impact of Design Iterations on LOSO AUROC}
+\caption{Incremental Generalization Performance (LOSO AUROC)}
 \label{tab:evolution}
 \begin{tabular}{@{}lll@{}}
 \toprule
@@ -80,37 +63,17 @@ III & Statistical Blinding (SWQN) & 0.55 \\
 \end{tabular}
 \end{table}
 
-\subsection{Site-Wise Performance}
-The framework demonstrates consistent predictive stability when applied to institutions withheld from the training phase: BIDMC (I0002): 0.5802, Kaiser (I0006): 0.5982, and MGB (S0001): 0.5990.
-
-\section{Discussion: Data Scale and AI Saturation}
-Our experiments concluded that handcrafted expert features remain superior for datasets of this scale ($N=622$). We attribute this to the "High-Dimensional Interference" effect: with raw waveforms, the ratio of samples to raw input dimensions is extremely low ($<0.01$). This causes models to prioritize "loud" institutional background noise over "quiet" biological signals. Peer-reviewed evidence from sleep foundation models \cite{phan2022, thapa2024} confirms that deep learning objectively outperforms expert markers only at a scale of $N > 10,000$ patients, where the statistical variety allows the network to learn the universal physics of brain activity.
+\section{Discussion}
+Our findings highlight the challenge of **Multi-Site Domain Shift**. While single-site studies utilize uniform hardware and protocols \cite{ye2023, redline1998}, our achieved AUROC of 0.5925 represents a more conservative and realistic assessment of deployment in heterogeneous hospital systems. We identified that end-to-end deep learning architectures suffer from \"Site-ID Gravity\" on small datasets ($N=622$), where the model prioritizes learning loud technical noise over quiet biological signals. Our results substantiate that for low-data clinical regimes, adversarial selection of expert features remains the most reliable path to robustness.
 
 \section{Conclusion}
-This work establishes a scientifically rigorous framework for hardware-invariant CI screening. By enforcing blinding and adversarial discovery, we produce a model that generalizes across disparate clinical systems with an honest AUROC of 0.5925.
+By enforcing hardware invariance through statistical blinding and adversarial discovery, we have produced a model that generalizes across disparate clinical systems. This framework provides a rigorous foundation for future automated CI screening that is resistant to the systemic biases of multi-institutional data.
 
 \begin{thebibliography}{00}
-\bibitem{sun2025} H. Sun et al., ``Sleep EEG-based Brain Age Index as a prognostic marker for incident dementia,'' medRxiv, 2024/2025.
 \bibitem{ye2023} F. Ye et al., ``Dementia detection from brain activity during sleep,'' \textit{Sleep}, vol. 46, no. 3, 2023. [Online]. Available: https://pmc.ncbi.nlm.nih.gov/articles/PMC9995788/pdf/zsac286.pdf
 \bibitem{phan2022} H. Phan et al., ``SleepTransformer: Automatic Sleep Staging With Interpretability and Uncertainty Quantification,'' \textit{arXiv preprint arXiv:2105.11043}, 2022. [Online]. Available: https://arxiv.org/abs/2105.11043
 \bibitem{thapa2024} R. Thapa et al., ``SleepFM: Multi-modal Representation Learning for Sleep,'' \textit{arXiv preprint arXiv:2405.17766}, 2024. [Online]. Available: https://arxiv.org/abs/2405.17766
 \bibitem{redline1998} S. Redline et al., ``Methods for obtaining and analyzing unattended polysomnography data for a multicenter study,'' \textit{Sleep}, vol. 21, no. 7, 1998.
 \end{thebibliography}
-
-\section*{Visuals and Captions}
-
-\begin{figure}[h]
-\centering
-\fbox{\textbf{Architecture Figure Placeholder}}
-\caption{\textbf{Hardware-Invariant Processing Pipeline.} The system ingest raw PSG data, performs Canonical Montage Synthesis and High-Fidelity Resampling, followed by Site-Wise Quantile Normalization to mathematically blind the downstream classifier to hospital-specific technical signatures.}
-\label{fig:arch}
-\end{figure}
-
-\begin{figure}[h]
-\centering
-\fbox{\textbf{Biomarker Importance Placeholder}}
-\caption{\textbf{ABD Discovered Biomarkers.} Top generalizable features identified via the Adversarial Discovery Loop. Staging Stability and Arousal Index emerge as the dominant, site-invariant indicators of Cognitive Impairment, outperforming absolute spectral magnitudes that are prone to sensor-calibration noise.}
-\label{fig:features}
-\end{figure}
 
 \end{document}
