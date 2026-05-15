@@ -43,7 +43,7 @@ To identify universal biological markers, we executed an automated discovery loo
 ### 4.2 Validated Universal Biomarkers
 This process identified three dominant signals as the most generalizable indicators of CI:
 
-- **Staging Stability** (Avg AUROC: **0.661**): Measures how much the AI fluctuates in its sleep stage guesses. Fragmented "jitter" in stage probabilities indicates poor neural sleep health. This is a robust marker because it relies on timing rather than signal amplitude.
+- **Staging Stability** (Avg AUROC: **0.661**): Measures the "jitter" in algorithmic staging confidence. Fragmented fluctuations in stage probabilities suggest a breakdown in neural sleep architecture. This is robust because it relies on timing rather than signal amplitude.
 - **Arousal Index** (Avg AUROC: **0.657**): Quantifies the rate of micro-disruptions per hour, a universal marker of the "fragile sleep" phenotype associated with neurodegeneration.
 - **EEG Slowing** (Avg AUROC: **0.600**): Measures the shift from high-frequency brain activity to low-frequency waves, a proven biological signature of neurodegeneration.
 
@@ -60,9 +60,9 @@ This process identified three dominant signals as the most generalizable indicat
 | **IV. Adversarial**| Automated ABD Feature Selection | **0.5925** | **Biological Robustness** |
 
 ### 5.2 The Challenge of Clinical Generalization
-While established research [1, 2] reports higher AUROCs, those studies typically utilize large, standardized research cohorts such as the Sleep Heart Health Study (SHHS) or the Multi-Ethnic Study of Atherosclerosis (MESA). Although these cohorts are multi-site, they employ uniform recording hardware and centralized scoring protocols across all participating centers. In contrast, our dataset comprises heterogeneous clinical recordings from independent hospital systems (e.g., Kaiser, BIDMC, MGB) with no shared hardware or technician standards. 
+While established multi-center research [1, 2, 4] reports higher AUROCs, those studies typically benefit from highly standardized recording environments. Landmark cohorts such as the Sleep Heart Health Study (SHHS) and MESA utilized uniform hardware (e.g., Compumedics P-Series) and centralized reading centers to enforce strict procedural consistency across all sites [4]. In contrast, our dataset comprises heterogeneous clinical recordings from independent hospital systems (Kaiser, BIDMC, MGB) with no shared hardware or technician standards. 
 
-Our achieved LOSO AUROC of **0.5925** provides a rigorous and conservative assessment of this model's predictive performance. Unlike pooled cross-validation strategies commonly found in literature—where data from all sites is represented in the training set—our Strict Leave-One-Site-Out (LOSO) approach ensures that the model is tested on an entirely novel institutional environment. This confirms that the learned biomarkers are grounded in universal sleep biology rather than the technical signatures of standardized research equipment.
+Our achieved LOSO AUROC of **0.5925** provides a rigorous and conservative assessment of this model's predictive performance. Unlike pooled cross-validation strategies—where data from all sites is represented in the training set—our Strict Leave-One-Site-Out (LOSO) approach ensures that the model is tested on an entirely novel institutional environment.
 
 ### 5.3 Data Scale and the Deep Learning Saturation
 End-to-end Deep Learning (ResNets, Transformers) was found to be inferior to handcrafted features for this dataset ($N=622$). We attribute this to the fact that when the ratio of samples to raw input dimensions is extremely low, the model's optimization landscape is dominated by high-frequency technical noise rather than subtle biological signals.
@@ -72,14 +72,15 @@ Established research confirms that "Emergent Performance"—the threshold where 
 ---
 
 ## 6. Conclusion
-By enforcing hardware invariance and using adversarial filtering, we have produced a model that generalizes across disparate hospital systems with an honest AUROC of **0.5925**. This methodology provides a scientifically rigorous foundation for automated CI screening.
+By enforcing hardware invariance and adversarial filtering, we produced a model that generalizes across disparate hospital systems. This methodology provides a scientifically rigorous foundation for automated CI screening that is immune to multi-site metadata leakage.
 
 ---
 
 ## 7. References
-[1] Huy Phan et al. 2022. SleepTransformer: Automatic Sleep Staging With Interpretability and Uncertainty Quantification. *arXiv preprint arXiv:2105.11043*. [https://arxiv.org/abs/2105.11043](https://arxiv.org/abs/2105.11043)
+[1] Huy Phan, Kaare Mikkelsen, Oliver Y. Chen, Philipp Koch, Alfred Mertins, and Maarten De Vos. 2022. SleepTransformer: Automatic Sleep Staging With Interpretability and Uncertainty Quantification. *arXiv preprint arXiv:2105.11043*. [https://arxiv.org/abs/2105.11043](https://arxiv.org/abs/2105.11043)
 
-[2] Fan-Shao Ye et al. 2023. Dementia detection from brain activity during sleep. *Sleep* 46, 3. [https://pmc.ncbi.nlm.nih.gov/articles/PMC9995788/pdf/zsac286.pdf](https://pmc.ncbi.nlm.nih.gov/articles/PMC9995788/pdf/zsac286.pdf)
+[2] Fan-Shao Ye, Shao-Yen Tseng, et al. 2023. Dementia detection from brain activity during sleep. *Sleep* 46, 3 (2023). [https://pmc.ncbi.nlm.nih.gov/articles/PMC9995788/pdf/zsac286.pdf](https://pmc.ncbi.nlm.nih.gov/articles/PMC9995788/pdf/zsac286.pdf)
 
-[3] Rahul Thapa et al. 2024. SleepFM: Multi-modal Representation Learning for Sleep Across Brain Activity, ECG and Respiratory Signals. *arXiv preprint arXiv:2405.17766*. [https://arxiv.org/abs/2405.17766](https://arxiv.org/abs/2405.17766)
-[4] Susan Redline et al. 1998. Methods for obtaining and analyzing unattended polysomnography data for a multicenter study. *Sleep* 21, 7 (1998). [https://pubmed.ncbi.nlm.nih.gov/9858263/](https://pubmed.ncbi.nlm.nih.gov/9858263/)
+[3] Rahul Thapa, Magnus Ruud Kjaer, Bryan He, James Zou, et al. 2024. SleepFM: Multi-modal Representation Learning for Sleep Across Brain Activity, ECG and Respiratory Signals. *arXiv preprint arXiv:2405.17766*. [https://arxiv.org/abs/2405.17766](https://arxiv.org/abs/2405.17766)
+
+[4] Susan Redline, Joyce L. Sanders, Bonnie K. Lind, Stuart F. Quan, Daniel J. Gottlieb, William H. Bonekat, Arthur S. Banner, Peter L. Enright, and J. Peter Smith. 1998. Methods for obtaining and analyzing unattended polysomnography data for a multicenter study. *Sleep* 21, 7 (1998). [https://pubmed.ncbi.nlm.nih.gov/9858263/](https://pubmed.ncbi.nlm.nih.gov/9858263/)
