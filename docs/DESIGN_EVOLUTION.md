@@ -37,8 +37,8 @@ Naive machine learning models tended to learn **Hospital IDs** as a shortcut to 
 ### Phase IV: Adversarial Biomarker Discovery (ABD)
 **Design**: Implemented an automated **Leave-One-Site-Out (LOSO) Discovery Loop**.
 **Rationale**: To identify "Honest Biomarkers," we tested every feature's performance on unseen hospitals and its vulnerability to site-prediction.
-- **Constraint**: Features were discarded if their **Site Predictability** exceeded 45%.
-**Discovered Signal**: Identified a robust 40-feature subset centered on **Arousal Index**, **Frontal Theta**, and **SWA Decay**, achieving a verified LOSO AUROC of 0.65.
+- **Constraint**: Features were discarded if their **Site Predictability** exceeded 0.45 accuracy.
+**Discovered Signal**: Identified a robust 40-feature subset centered on **Arousal Index**, **Frontal Theta**, and **SWA Decay**, achieving a verified LOSO AUROC of 0.5925.
 
 ---
 
@@ -62,7 +62,7 @@ To support the PhysioNet "one-record-at-a-time" inference requirement, the desig
 | :--- | :--- | :--- | :--- |
 | **Monolithic** | Low (99% ID) | 0.53 | Poor |
 | **Harmonized** | Medium (97% ID) | 0.51 | Brittle |
-| **Adversarial ABD**| **High (33% ID)** | **0.65** | **Robust** |
+| **Adversarial ABD**| **High (33% ID)** | **0.5925** | **Robust** |
 
 ---
 
