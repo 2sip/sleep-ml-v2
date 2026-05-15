@@ -37,24 +37,19 @@ Standard Z-score normalization only aligns the mean and variance. We instead uti
 ### 4.1 The Scientist vs. Adversary Filter
 To identify universal biological markers, we executed an automated discovery loop across the N=622 dataset using a dual-filter logic:
 
-1. **The Scientist Test (LOSO AUROC > 0.52)**: Every feature was evaluated individually for its ability to predict CI in a hospital it had never seen before. This threshold ensures that a feature possesses a robust, linear relationship with the disease that transcends institutional boundaries. Features failing this test are deemed "site-specific" and discarded.
+1. **The Scientist Test (LOSO AUROC > 0.52)**: Every feature was evaluated individually for its ability to predict CI in a hospital it had never seen before. This threshold ensures that a feature possesses a robust relationship with the disease that transcends institutional boundaries. Features failing this test are deemed "site-specific" and discarded.
 2. **The Adversary Test (Site-ID Prediction < 0.45)**: We simultaneously tested if a feature could "guess" the source hospital. Any feature predicting the Site ID significantly above the random chance baseline (0.33) was flagged as a "technical snitch"—a variable contaminated by local sensor calibration or population bias rather than biology.
 
 ### 4.2 Validated Universal Biomarkers
 This process identified three dominant signals as the most generalizable indicators of CI:
 
-- **Staging Stability** (Avg AUROC: **0.661**): Measures the "jitter" in algorithmic staging confidence. Fragmented fluctuations in stage probabilities suggest a breakdown in neural sleep architecture. This is robust because it relies on the **timing** of events rather than signal amplitude.
+- **Staging Stability** (Avg AUROC: **0.661**): Measures how much the AI fluctuates in its sleep stage guesses. Fragmented "jitter" in stage probabilities indicates poor neural sleep health. This is a robust marker because it relies on timing rather than signal amplitude.
 - **Arousal Index** (Avg AUROC: **0.657**): Quantifies the rate of micro-disruptions per hour, a universal marker of the "fragile sleep" phenotype associated with neurodegeneration.
-- **EEG Slowing** (Avg AUROC: **0.600**): Measures the shift from high-frequency (Alpha/Beta) to low-frequency (Delta/Theta) brain waves, a proven cortical signature of cognitive decline.
+- **EEG Slowing** (Avg AUROC: **0.600**): Measures the shift from high-frequency brain activity to low-frequency waves, a proven biological signature of neurodegeneration.
 
 ---
 
 ## 5. Experimental Analysis and Performance
-### 5.2 The Challenge of Clinical Generalization
-While established research [1, 2] reports higher AUROCs, those studies typically utilize large, standardized research cohorts such as the Sleep Heart Health Study (SHHS) or the Multi-Ethnic Study of Atherosclerosis (MESA). Although these cohorts are multi-site, they employ uniform recording hardware and centralized scoring protocols across all participating centers. In contrast, our dataset comprises heterogeneous clinical recordings from independent hospital systems (e.g., Kaiser, BIDMC, MGB) with no shared hardware or technician standards. 
-
-Our achieved LOSO AUROC of **0.5925** provides a rigorous and conservative assessment of this model's predictive performance. Unlike pooled cross-validation strategies commonly found in literature—where data from all sites is represented in the training set—our Strict Leave-One-Site-Out (LOSO) approach ensures that the model is tested on an entirely novel institutional environment. This confirms that the learned biomarkers are grounded in universal sleep biology rather than the technical signatures of standardized research equipment.
-
 
 ### 5.1 Incremental Performance Evolution
 | Iteration | Innovation | External AUROC | Conclusion |
@@ -64,11 +59,20 @@ Our achieved LOSO AUROC of **0.5925** provides a rigorous and conservative asses
 | **III. Aligned** | Site-Wise Quantile Normalization | 0.55 | Initial Domain Invariance |
 | **IV. Adversarial**| Automated ABD Feature Selection | **0.5925** | **Biological Robustness** |
 
+### 5.2 The Challenge of Clinical Generalization
+While established research [1, 2] reports higher AUROCs, those studies typically utilize large, standardized research cohorts such as the Sleep Heart Health Study (SHHS) or the Multi-Ethnic Study of Atherosclerosis (MESA). Although these cohorts are multi-site, they employ uniform recording hardware and centralized scoring protocols across all participating centers. In contrast, our dataset comprises heterogeneous clinical recordings from independent hospital systems (e.g., Kaiser, BIDMC, MGB) with no shared hardware or technician standards. 
+
+Our achieved LOSO AUROC of **0.5925** provides a rigorous and conservative assessment of this model's predictive performance. Unlike pooled cross-validation strategies commonly found in literature—where data from all sites is represented in the training set—our Strict Leave-One-Site-Out (LOSO) approach ensures that the model is tested on an entirely novel institutional environment. This confirms that the learned biomarkers are grounded in universal sleep biology rather than the technical signatures of standardized research equipment.
+
+### 5.3 Data Scale and the Deep Learning Saturation
+End-to-end Deep Learning (ResNets, Transformers) was found to be inferior to handcrafted features for this dataset ($N=622$). We attribute this to the fact that when the ratio of samples to raw input dimensions is extremely low, the model's optimization landscape is dominated by high-frequency technical noise rather than subtle biological signals.
+
+Established research confirms that "Emergent Performance"—the threshold where deep learning objectively surpasses expert handcrafted markers—typically requires a scale of **$N > 10,000$** patients to learn the universal physics of brain activity [1, 3]. On smaller datasets, statistical alignment of expert features remains the most reliable path to clinical accuracy.
 
 ---
 
 ## 6. Conclusion
-By enforcing hardware invariance and adversarial filtering, we produced a model that generalizes across disparate hospital systems. This methodology provides a scientifically rigorous foundation for automated CI screening that is immune to multi-site metadata leakage.
+By enforcing hardware invariance and using adversarial filtering, we have produced a model that generalizes across disparate hospital systems with an honest AUROC of **0.5925**. This methodology provides a scientifically rigorous foundation for automated CI screening.
 
 ---
 
