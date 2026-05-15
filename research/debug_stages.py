@@ -3,7 +3,7 @@ import numpy as np
 import os
 
 data_dir = "~/.cache/kagglehub/datasets/physionet/physionetchallenge2026data/versions/2/training_set"
-algo_file = os.path.join(data_dir, "algorithmic_annotations/I0002/sub-I0002150001401_ses-2_caisr_annotations.edf")
+algo_file = os.path.join(data_dir, "algorithmic_annotations/I0002/sub-XXXXX_ses-2_caisr_annotations.edf")
 
 if os.path.exists(algo_file):
     raw = mne.io.read_raw_edf(algo_file, preload=True, verbose=False)
