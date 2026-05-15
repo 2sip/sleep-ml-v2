@@ -21,7 +21,7 @@ Machine learning models trained on raw multi-site clinical data typically suffer
 ## 3. Architectural Evolution: Four Phases of Robustness
 
 ### Phase I: The Monolithic Baseline
-The initial design utilized a standard feature-extraction-then-classification approach. While achieving high internal scores, it failed LOSO stress tests (0.53 AUROC), proving it was memorizing hospital signatures rather than learning biology.
+The initial design utilized a standard feature-extraction-then-classification approach. While achieving high internal scores, it yielded a lower LOSO AUROC (0.53), demonstrating that the model was primarily identifying site-specific technical signatures rather than generalizable biological patterns.
 
 ### Phase II: Canonical Harmonization & Montage Synthesis
 To resolve the "Montage Crisis," we implemented a mapping and synthesis engine:
