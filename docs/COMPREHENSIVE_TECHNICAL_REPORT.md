@@ -32,6 +32,10 @@ To resolve the "Montage Crisis," we implemented a mapping and synthesis engine:
 ### Phase III: Distribution Alignment (Blinding)
 We replaced global Z-scoring with **Site-Wise Quantile Normalization**. This warps every hospital's feature distribution into an identical standard Gaussian, mathematically "blinding" the model to hospital-specific scales and forcing it to focus on relative biological deviations.
 
+
+### Phase III: Distribution Alignment (Blinding) 
+To "blind" the model to site-specific calibration offsets, we replaced global Z-scoring with Site-Wise Quantile Normalization. This warps every hospital feature distribution into an identical standard Gaussian, forcing the model to focus on relative biological deviations. This alignment significantly improved cross-site stability, raising the external AUROC to 0.55. 
+
 ### Phase IV: Adversarial Biomarker Discovery (ABD)
 We implemented an automated discovery loop to isolate "Honest Biomarkers":
 1. **Adversarial Banning**: Any feature capable of independently predicting the Site ID with **> 0.45 accuracy** was discarded as a "technical snitch."
