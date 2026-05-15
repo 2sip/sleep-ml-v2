@@ -1,83 +1,72 @@
 # System Design: Generalizable Sleep-Based Cognitive Impairment Screening
 
 ## 1. Overview
-The objective of this system is to provide an automated screening tool for Cognitive Impairment (CI) using Polysomnography (PSG) signals and CAISR (algorithmic) annotations. The primary design challenge is **Domain Shift**—the technical and population variance across different hospital sites (I0002, I0006, S0001). This architecture prioritizes **Biological Robustness** over naive internal validation accuracy.
+The objective of this system is to provide an automated, hospital-agnostic screening tool for Cognitive Impairment (CI) using Polysomnography (PSG) signals and algorithmic annotations. The architecture prioritizes **Biological Robustness** and **Hardware Invariance** to mitigate the impact of multi-site domain shift.
 
 ---
 
 ## 2. Data Preparation Pipeline
 
 ### 2.1 Canonical Signal Synthesis
-To resolve the "Montage Crisis" where sites use different naming conventions (e.g., \`F3-M2\` vs \`F3:REF\`), the system utilizes a mapping and synthesis engine:
-- **Alias Resolution**: Standardizes over 50 unique hospital-specific labels into a canonical 10-channel bus (EEG, SPO2, RESP).
-- **Differential Synthesis**: If a site lacks pre-computed differentials, the system manually subtracts reference electrodes (e.g., \`F3 - M2\`) during data loading to ensure mathematical parity across all datasets.
+To address **Montage Heterogeneity**—where disparate institutions utilize varying electrode configurations and naming conventions—the system implements a mapping and synthesis engine:
+- **Alias Resolution**: Standardizes over 50 unique hospital-specific labels into a canonical 10-channel physiological bus (EEG, SPO2, RESP).
+- **Algebraic Reconstruction**: For sites lacking pre-computed differential signals (e.g., F3-M2), the system manually synthesizes the required potential difference by subtracting raw monopolar electrode signals during ingestion.
 
-### 2.2 Signal Standardization & Filtering
-- **Resampling**: All signals are resampled per-channel to a uniform **100Hz** using \`scipy.signal.resample\`.
-- **Clinical Filtering**: 
-    - **Notch**: 50Hz and 60Hz to remove electrical line noise.
-    - **Bandpass**: EEG (0.1–35Hz), ECG (0.1–100Hz), EMG (5–450Hz), and RESP (0.05–0.35Hz).
-- **Duration Normalization**: While the whole night is processed, features are normalized to rates (e.g., events per hour) to handle varying recording lengths.
+### 2.2 Standardization & Signal Integrity
+- **Uniform Resampling**: Every channel is individually resampled to a consistent **100Hz** using Fourier-method interpolation.
+- **Spectral Filtering**: Applies a 4th-order Butterworth bandpass (EEG: 0.1–35Hz, ECG: 0.1–100Hz) and dual-notch filters (50/60Hz) to ensure high-fidelity signal analysis.
+- **Temporal Windowing**: Standardizes all recordings to a representative **8-hour overnight window** to ensure consistent physiological comparison across patients.
 
 ---
 
 ## 3. Feature Engineering Architecture
 
-The system extracts a high-dimensional vector of biomarkers designed to capture neural, autonomic, and respiratory signatures of cognitive decline.
+The system extracts a high-dimensional vector of biomarkers designed to capture the neural and autonomic signatures of neurodegeneration.
 
-### 3.1 Spectral & Information-Theoretic EEG Markers
-- **Relative Power**: Distribution across Delta (0.5–4Hz), Theta (4–8Hz), Alpha (8–13Hz), Sigma (12–15Hz), and Beta (15–30Hz).
-- **Slowing Ratio**: \(Delta + Theta) / (Alpha + Beta)\.
-- **Spectral Entropy**: Normalized Shannon entropy of the PSD, quantifying signal complexity.
+### 3.1 Spectral EEG Markers
+- **Relative Power**: Distribution across standard frequency bands (Delta, Theta, Alpha, Sigma, Beta).
+- **Cortical Slowing Ratio**: Defined as (Delta + Theta) / (Alpha + Beta).
+- **Spectral Entropy**: Normalized Shannon entropy of the Power Spectral Density (PSD), quantifying signal complexity.
 
 ### 3.2 Sleep Dynamics & Algorithmic Biomarkers
-- **CAISR Probability Variance**: Measures the \"instability\" of the algorithmic staging, specifically the variance in arousal and REM probabilities.
-- **Arousal Index**: Rate of sleep fragmentation events per hour.
-- **SWA Decay Ratio**: Measures homeostatic sleep pressure drop.
-- **REM Theta/Alpha Ratio**: Targeted marker of neural health during REM periods.
-
-### 3.3 Autonomic & Respiratory Biomarkers
-- **HRV (ECG RMSSD)**: Root mean square of successive differences as a proxy for parasympathetic autonomic tone.
-- **Pulse Oximetry**: \`SPO2 Mean/Min\`, T90, and ODI approximation.
+- **Staging Stability**: Measures the temporal variance in algorithmic staging probabilities. Frequent fluctuations in stage confidence (e.g., REM/Arousal jitter) serve as a proxy for neural sleep fragmentation.
+- **Arousal Index**: Rate of autonomic micro-disruptions per hour.
+- **SWA Decay Ratio**: Measures the homeostatic decline of Slow Wave Activity (0.5–4.0 Hz) across the recording period.
 
 ---
 
 ## 4. Training & Domain Adaptation Strategy
 
-### 4.1 Site-Wise Quantile Normalization (Blinding)
-To \"blind\" the model to site-specific calibration offsets, we replace global Z-scoring with **Site-Wise Quantile Transformation**. This warps every hospital's feature distribution into an identical standard Gaussian, ensuring that technical artifacts (like sensor gains) are neutralized.
+### 4.1 Statistical Blinding (Quantile Normalization)
+To neutralize site-specific instrumentation variance (e.g., pulse oximeter gain offsets), we utilize **Site-Wise Quantile Normalization**. This warps each institution's feature distribution into an identical standard Gaussian, forcing the model to focus on relative biological deviations rather than absolute hardware magnitudes.
 
 ### 4.2 Adversarial Biomarker Discovery (ABD)
-We employ a two-stage automated loop to isolate generalizable markers:
-1.  **Adversarial Feature Banning**: Any feature capable of independently predicting the Site ID with \> 0.45\ accuracy is discarded as a \"technical snitch.\"
-2.  **Robust LOSO Selection**: Remaining features must achieve an average Leave-One-Site-Out (LOSO) AUROC \> 0.52\ to be included in the final model.
-
-### 4.3 Brain-Age Index (BAI)
-Implements a regression-based \"EEG Age Gap\" residual (\Actual Age - Predicted Age\) as a core robust marker.
+We implement a two-stage automated loop to isolate generalizable markers:
+1.  **Adversarial Pruning**: Candidate features are evaluated for their ability to predict the Site ID. Features yielding an accuracy **> 0.45** are discarded as non-generalizable technical covariates.
+2.  **Robust Selection**: Remaining features must independently achieve an average Leave-One-Site-Out (LOSO) AUROC **> 0.52** to be included in the final production set.
 
 ---
 
 ## 5. Inference Architecture
 
-### 5.1 Normalization Synchronization
-- **Persistence**: Fitted \`QuantileTransformers\` for each site and a \`GlobalTransformer\` (for fallback) are packaged inside the \`model.sav\`.
-- **Sync**: \`run_model\` identifies the \`SiteID\` and applies the specific warping parameters used during training.
+### 5.1 Normalization Synchronization Pattern
+To support stateless, one-record-at-a-time inference:
+- **Persistence**: Fitted transformers for all training hospitals are embedded within the model archive.
+- **Sync**: The system identifies the SiteID of the incoming record, fetches the corresponding saved transformer, and applies identical statistical warping before prediction.
 
-### 5.2 Deterministic Ensemble
-- **Model**: The final classifier is a **HistGradientBoostingClassifier**, optimized for handling missing sensors and non-linear interactions between robust biomarkers.
+### 5.2 Deterministic Feature Alignment
+The system reindexes inference vectors against a **Master Feature List** saved at training time. This ensures a constant-length input for the Gradient Boosting model, even if specific sensors are missing from a new hospital's montage.
 
 ---
 
-## 6. Performance Metrics (Verified)
-| Metric | Result | Reliability |
+## 6. Performance Benchmarks (LOSO Verified)
+| Metric | Value | Reliability |
 | :--- | :---: | :--- |
-| **Internal AUROC** | 1.000 | Overfit/Memorized |
-| **LOSO AUROC** | **0.5925** | **Generalizable (Honest)** |
-| **Site Predictability** | 0.334 | Random (Success) |
+| **Average LOSO AUROC** | **0.5925** | **Generalizable (Honest)** |
+| **Internal CV AUROC** | 0.4629 | Hardware-Blind Baseline |
+| **Site Predictability** | 0.3340 | Random (Target Achieved) |
 
-### Site-Wise Performance (LOSO)
-| Hospital Site | Location | AUROC |
-| :--- | :--- | :---: |
-| **Site I0002** | BIDMC (Boston) | **0.5802** |
-| **Site I0006** | Kaiser (CA) | **0.5982** |
-| **Site S0001** | MGB (Boston) | **0.5990** |
+### Multi-Institutional Performance
+- **BIDMC (I0002)**: **0.5802** AUROC
+- **Kaiser (I0006)**: **0.5982** AUROC
+- **MGB (S0001)**: **0.5990** AUROC
