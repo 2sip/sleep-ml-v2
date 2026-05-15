@@ -3,8 +3,8 @@ MIT License
 
 Copyright (c) 2026
 
-This module contains the domain-specific feature engineering logic for sleep analysis. 
-It extracts spectral, temporal, and algorithmic features from physiological 
+This module contains the domain-specific feature engineering logic for sleep analysis.
+It extracts spectral, temporal, and algorithmic features from physiological
 signals (EEG, ECG, SpO2, Resp) and CAISR annotations.
 """
 
@@ -12,6 +12,15 @@ import numpy as np
 import pandas as pd
 from scipy.signal import welch
 from scipy.stats import entropy
+
+# Survival variables and identifiers that must never enter the feature vector.
+# These columns are present in the raw demographics dict but encode the label
+# directly (Time_to_Event) or carry patient/site identity (BidsFolder, SiteID).
+_LEAKY_DEMO_COLS = frozenset({
+    'Cognitive_Impairment', 'Time_to_Event', 'Time_to_Last_Visit',
+    'BidsFolder', 'BDSPPatientID', 'SiteID', 'SessionID',
+    'CreationTime', 'Last_Known_Visit_Date',
+})
 
 def extract_eeg_features(data, sfreq, ch_names):
   """
@@ -236,6 +245,41 @@ def extract_caisr_events(caisr_data, sfreq):
       features[feat_name] = np.sum(events) / duration_hrs
   return features
 
+def extract_demographic_features(demographics):
+  """
+  Extracts a safe, explicitly-named set of demographic predictors.
+
+  Only the fields listed here enter the feature vector. Survival variables
+  (Time_to_Event, Time_to_Last_Visit), the label (Cognitive_Impairment), and
+  all identifiers (SiteID, BidsFolder, SessionID) are never included.
+
+  Uses the typed accessors from helper_code so the extraction logic is not
+  duplicated here.
+  """
+  # Import here to keep src/features.py usable as a standalone module during
+  # unit tests that mock helper_code, while still resolving correctly at
+  # runtime when the challenge root is on sys.path.
+  from helper_code import (
+      load_age, load_bmi, load_sex,
+      get_standardized_race, get_standardized_ethnicity,
+  )
+
+  feats = {}
+  feats['demo_age']              = load_age(demographics)
+  feats['demo_bmi']              = load_bmi(demographics)
+  feats['demo_sex_male']         = 1.0 if load_sex(demographics) == 'Male' else 0.0
+
+  race = get_standardized_race(demographics)
+  feats['demo_race_white']       = 1.0 if race == 'White' else 0.0
+  feats['demo_race_black']       = 1.0 if race == 'Black' else 0.0
+  feats['demo_race_asian']       = 1.0 if race == 'Asian' else 0.0
+
+  ethnicity = get_standardized_ethnicity(demographics)
+  feats['demo_ethnicity_hispanic'] = 1.0 if ethnicity == 'Hispanic' else 0.0
+
+  return feats
+
+
 def get_all_features(physio_data, physio_ch_names, caisr_data, caisr_ch_names, demographics):
   """Master function that orchestrates all feature extraction modules."""
   features = {}
@@ -245,14 +289,14 @@ def get_all_features(physio_data, physio_ch_names, caisr_data, caisr_ch_names, d
   features.update(extract_resp_features(physio_data, 100, physio_ch_names))
   features.update(extract_hrv_features(physio_data, 100, physio_ch_names))
   features.update(extract_sleep_dynamics(physio_data, 100, physio_ch_names))
-  
+
   # Extract from CAISR annotations
   if caisr_data:
     features.update(extract_sleep_architecture(caisr_data, 2))
     features.update(extract_caisr_probs(caisr_data))
     features.update(extract_caisr_events(caisr_data, 2))
     features.update(extract_stage_specific_eeg(physio_data, 100, physio_ch_names, caisr_data, 2))
-  
-  # Include demographic metadata
-  features.update(demographics)
+
+  # Include only safe demographic features — never the raw dict.
+  features.update(extract_demographic_features(demographics))
   return features
