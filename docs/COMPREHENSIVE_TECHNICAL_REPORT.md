@@ -52,6 +52,16 @@ To support the PhysioNet "one-record-at-a-time" requirement, we implemented the 
 ---
 
 ## 5. Experimental Results & Performance Analysis
+### 5.1 Incremental Performance Evolution
+The following table tracks the external generalizability (LOSO AUROC) across the four primary design iterations:
+
+| Phase | Core Innovation | External AUROC | Result |
+| :--- | :--- | :---: | :--- |
+| **I. Monolithic** | Baseline (Standard Features) | 0.53 | Random Performance |
+| **II. Harmonized** | Montage Synthesis & Resampling | 0.51 | Increased Noise Sensitivity |
+| **III. Aligned** | Site-Wise Quantile Normalization | 0.55 | Initial Domain Invariance |
+| **IV. Adversarial**| Automated ABD Feature Pruning | **0.5925** | **Biological Robustness** |
+
 
 ### Final Performance Comparison:
 | Configuration | CI AUROC (Internal) | LOSO AUROC (External) | Site Accuracy |
