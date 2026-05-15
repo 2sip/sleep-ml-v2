@@ -82,3 +82,4 @@ By enforcing hardware invariance and using adversarial filtering, we have produc
 [2] Fan-Shao Ye et al. 2023. Dementia detection from brain activity during sleep. *Sleep* 46, 3. [https://pmc.ncbi.nlm.nih.gov/articles/PMC9995788/pdf/zsac286.pdf](https://pmc.ncbi.nlm.nih.gov/articles/PMC9995788/pdf/zsac286.pdf)
 
 [3] Rahul Thapa et al. 2024. SleepFM: Multi-modal Representation Learning for Sleep Across Brain Activity, ECG and Respiratory Signals. *arXiv preprint arXiv:2405.17766*. [https://arxiv.org/abs/2405.17766](https://arxiv.org/abs/2405.17766)
+[4] Susan Redline et al. 1998. Methods for obtaining and analyzing unattended polysomnography data for a multicenter study. *Sleep* 21, 7 (1998). [https://pubmed.ncbi.nlm.nih.gov/9858263/](https://pubmed.ncbi.nlm.nih.gov/9858263/)
