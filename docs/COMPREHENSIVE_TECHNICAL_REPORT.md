@@ -71,26 +71,7 @@ The model demonstrates consistent predictive power on hospitals it has never enc
 
 ### 5.4 Top Validated Biomarkers
 1. **std_caisr_prob_arous**: (0.661 AUROC) - Measures the stability of algorithmic arousal detection.
-2. **Arousal_Index**: (0.657 AUROC) - Quantifies sleep fragmentation.
-3. **mean_caisr_prob_no-ar**: (0.653 AUROC) - Core algorithmic stability marker.
-4. **EEG Theta Power**: (0.600 AUROC) - Direct cortical marker of neurodegeneration.
-
----
-
-## 6. Technical Rationale: Handcrafted Seniority vs. Deep Learning Saturation
-Extensive experiments with end-to-end Deep Learning (ResNets, DANN, Contrastive Learning) concluded that handcrafted features remain superior for this sample size ($N=622$). This "Biological Saturation" is justified by:
-
-- **Sample Complexity**: Deep Learning on raw waveforms ($30,000$ points per label) at this scale leads to **Site-ID Gravity**, where the model prioritizes "loud" technical signatures over "quiet" pathology.
-- **Scale Threshold ($N > 10,000$)**: Peer-reviewed research establishes that emergent AI performance in sleep foundation models—where AI beats experts—typically requires over **12,000 patients** ($50,000$ hours of data) to achieve universal brain physics.
-- **Dimensionality Stability**: Our 38-feature GBDT achieves a ratio of **16 patients per feature**, providing high statistical confidence and stable axis-aligned splits.
-
----
-
-## 7. Conclusion
-The SysNeuron pipeline represents a rigorous scientific balance between internal precision and external robustness. By enforcing "Extreme Blinding" and focusing on clinically-grounded sleep dynamics, we have established a reliable AUROC baseline of **0.5925** that is immune to metadata leakage and technical artifacts.
-
----
-
 ## 8. References
-- **Phan et al. (2022)**: *SleepTransformer: Automatic Sleep Staging With Long-Range Context and Sequence-to-Sequence Hierarchical Attention*. IEEE Transactions on Biomedical Engineering. [Link](https://ieeexplore.ieee.org/document/9672076)
-- **Ye et al. (2023)**: *A Foundation Model for Sleep Analysis*. arXiv:2312.04680. [Link](https://arxiv.org/abs/2312.04680)
+- **Phan et al. (2022)**: *SleepTransformer: Automatic Sleep Staging With Interpretability and Uncertainty Quantification*. IEEE Transactions on Biomedical Engineering. [https://ieeexplore.ieee.org/document/9696344](https://ieeexplore.ieee.org/document/9696344)
+- **Ye et al. (2023)**: *Dementia detection from brain activity during sleep*. Sleep, Volume 46, Issue 3. [https://doi.org/10.1093/sleep/zsac286](https://doi.org/10.1093/sleep/zsac286)
+- **Thapa et al. (2024)**: *SleepFM: Multi-modal Representation Learning for Sleep Across Brain Activity, ECG and Respiratory Signals*. arXiv:2405.17766. [https://arxiv.org/abs/2405.17766](https://arxiv.org/abs/2405.17766)
