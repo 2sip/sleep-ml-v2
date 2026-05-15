@@ -37,3 +37,4 @@ scores.txt
 *.tmp
 final_sleep_ci_model.joblib
 model_master_final/
+docs/IEEE_PAPER.tex
