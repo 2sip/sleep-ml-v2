@@ -64,8 +64,10 @@ Through this rigorous pruning process, a small set of **Universal Biomarkers** e
 - **Arousal Index** (Avg AUROC: **0.657**): This measures the rate of micro-disruptions per hour. Our discovery loop confirmed that sleep fragmentation is a robust, hospital-agnostic indicator of the "fragile sleep" phenotype associated with neurodegeneration.
 - **EEG Slowing** (Avg AUROC: **0.600**): This measures the mathematical shift from high-frequency cortical activity (Alpha/Beta) to low-frequency waves (Delta/Theta). Our tests proved this is a true biological signature of CI, maintaining its predictive power across both clinical and research EEG montages.
 
-Established research shows that "Emergent Performance"—where AI beats experts—typically requires **$N > 10,000$** patients to learn the universal physics of brain activity [1, 3]. On smaller datasets, statistical alignment of expert features is the most reliable path to clinical accuracy.
+## 5. Discussion: Data Scale and Deep Learning Saturation
+Our extensive experiments with end-to-end Deep Learning architectures (e.g., 1D-ResNets, DANN) concluded that handcrafted features remain superior for this sample size ($N=622$). We attribute this to the **High-Dimensional Interference** effect: when the ratio of samples to raw input dimensions is extremely low, the model's optimization landscape is dominated by high-frequency technical noise rather than subtle biological signals.
 
+Established research confirms that "Emergent Performance"—the threshold where deep learning objectively surpasses expert handcrafted markers—typically requires a scale of **$N > 10,000$** patients to learn the universal physics of brain activity [1, 3]. In the current low-data regime, robust statistical alignment of expert features remains the most reliable path to clinical generalizability.
 ---
 
 ## 6. Conclusion
