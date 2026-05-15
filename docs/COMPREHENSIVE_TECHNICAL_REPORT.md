@@ -14,7 +14,7 @@ The automated detection of Cognitive Impairment (CI) from Polysomnography (PSG) 
 Machine learning models trained on raw multi-site clinical data typically suffer from **Metadata Leakage**. In our initial experiments, high internal AUROC scores (>0.85) were found to be artifacts of:
 - **Sensor Calibration**: Site-specific pulse oximeter offsets acting as technical "fingerprints."
 - **Population Bias**: Skewed demographics (e.g., BMI differences) where the model learns to associate specific hospital phenotypes with CI prevalence.
-- **Inhomogeneous Sampling**: Varied sampling rates (1Hz to 512Hz) causing misalignment in the feature space.
+- **Heterogeneous Sampling**: Varied sampling rates (1Hz to 512Hz) causing misalignment in the feature space.
 
 ---
 
