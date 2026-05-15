@@ -72,6 +72,6 @@ The model demonstrates consistent predictive power on hospitals it has never enc
 ### 5.4 Top Validated Biomarkers
 1. **std_caisr_prob_arous**: (0.661 AUROC) - Measures the stability of algorithmic arousal detection.
 ## 8. References
-- **Phan et al. (2022)**: *SleepTransformer: Automatic Sleep Staging With Interpretability and Uncertainty Quantification*. IEEE Transactions on Biomedical Engineering. [https://ieeexplore.ieee.org/document/9696344](https://ieeexplore.ieee.org/document/9696344)
-- **Ye et al. (2023)**: *Dementia detection from brain activity during sleep*. Sleep, Volume 46, Issue 3. [https://doi.org/10.1093/sleep/zsac286](https://doi.org/10.1093/sleep/zsac286)
+- **Phan et al. (2022)**: *SleepTransformer: Automatic Sleep Staging With Interpretability and Uncertainty Quantification*. IEEE Transactions on Biomedical Engineering. [https://arxiv.org/abs/2105.11043](https://arxiv.org/abs/2105.11043)
+- **Ye et al. (2023)**: *Dementia detection from brain activity during sleep*. Sleep, Volume 46, Issue 3. [https://pmc.ncbi.nlm.nih.gov/articles/PMC9995788/pdf/zsac286.pdf](https://pmc.ncbi.nlm.nih.gov/articles/PMC9995788/pdf/zsac286.pdf)
 - **Thapa et al. (2024)**: *SleepFM: Multi-modal Representation Learning for Sleep Across Brain Activity, ECG and Respiratory Signals*. arXiv:2405.17766. [https://arxiv.org/abs/2405.17766](https://arxiv.org/abs/2405.17766)
