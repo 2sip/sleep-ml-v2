@@ -60,7 +60,7 @@ This process identified three dominant signals as the most generalizable indicat
 | **IV. Adversarial**| Automated ABD Feature Selection | **0.5925** | **Biological Robustness** |
 
 ### 5.2 Discussion: The Challenge of Clinical Generalization
-While established research [1, 2] reports higher internal AUROCs, those studies typically utilize cleaner research cohorts or internal validation. Our achieved LOSO AUROC of **0.5925** represents a more "honest" assessment of how automated screening systems perform when deployed to an entirely new hospital system. 
+While established research [1, 2] reports higher internal AUROCs, those studies typically utilize cleaner research cohorts or internal validation. Our achieved LOSO AUROC of **0.5925** provides a rigorous and conservative assessment of this model's predictive performance when generalized to a novel hospital environment. 
 
 The gap between our results and emergent deep learning performance [3] is explained by the scale of the dataset (N=622). With raw waveforms, the ratio of samples to raw input dimensions is extremely low. This causes the model to prioritize "loud" institutional noise over "quiet" biological signals. Peer-reviewed evidence confirms that deep learning models only begin to objectively outperform expert handcrafted markers at a scale of N > 10,000 patients [1, 3], where the statistical variety of data allows the network to learn the universal physics of brain activity.
 
