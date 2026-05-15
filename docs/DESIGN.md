@@ -27,7 +27,7 @@ The system extracts a high-dimensional vector of biomarkers designed to capture 
 
 ### 3.1 Spectral & Information-Theoretic EEG Markers
 - **Relative Power**: Distribution across Delta (0.5–4Hz), Theta (4–8Hz), Alpha (8–13Hz), Sigma (12–15Hz), and Beta (15–30Hz).
-- **Slowing Ratio**: \$(Delta + Theta) / (Alpha + Beta)\$.
+- **Slowing Ratio**: \(Delta + Theta) / (Alpha + Beta)\.
 - **Spectral Entropy**: Normalized Shannon entropy of the PSD, quantifying signal complexity.
 
 ### 3.2 Sleep Dynamics & Algorithmic Biomarkers
@@ -49,11 +49,11 @@ To \"blind\" the model to site-specific calibration offsets, we replace global Z
 
 ### 4.2 Adversarial Biomarker Discovery (ABD)
 We employ a two-stage automated loop to isolate generalizable markers:
-1.  **Adversarial Feature Banning**: Any feature capable of independently predicting the Site ID with \$> 45%\$ accuracy is discarded as a \"technical snitch.\"
-2.  **Robust LOSO Selection**: Remaining features must achieve an average Leave-One-Site-Out (LOSO) AUROC \$> 0.52\$ to be included in the final model.
+1.  **Adversarial Feature Banning**: Any feature capable of independently predicting the Site ID with \> 0.45\ accuracy is discarded as a \"technical snitch.\"
+2.  **Robust LOSO Selection**: Remaining features must achieve an average Leave-One-Site-Out (LOSO) AUROC \> 0.52\ to be included in the final model.
 
 ### 4.3 Brain-Age Index (BAI)
-Implements a regression-based \"EEG Age Gap\" residual (\$Actual Age - Predicted Age\$) as a core robust marker.
+Implements a regression-based \"EEG Age Gap\" residual (\Actual Age - Predicted Age\) as a core robust marker.
 
 ---
 
