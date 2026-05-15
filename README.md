@@ -9,7 +9,7 @@ Our finalized architecture (Version 19 Breakthrough) utilizes an **Adversarial B
 - **Canonical Montage Synthesis**: Resolves heterogeneous sensor naming and algebraic differential reconstruction across disparate hospital sites.
 - **Robust Deep Biomarkers**: Focuses on clinically validated signals including **Arousal Index**, **Frontal Theta Power**, and **SWA Decay Ratio**.
 - **Domain Invariance**: Employs **Site-Wise Quantile Normalization** to force identical feature distributions across clinical environments.
-- **Verification of Generalizability**: Verified via Leave-One-Site-Out (LOSO) cross-validation, achieving an "honest" external AUROC of **0.610**.
+- **Verification of Generalizability**: Verified via Leave-One-Site-Out (LOSO) cross-validation, achieving an "honest" external AUROC of **0.592**.
 
 ## Repository Structure
 - \`team_code.py\`: Core implementation of the robust training and inference algorithms.
@@ -21,7 +21,7 @@ Our finalized architecture (Version 19 Breakthrough) utilizes an **Adversarial B
 | Phase | Internal AUROC | External (LOSO) AUROC | Site ID Predictability |
 | :--- | :---: | :---: | :---: |
 | **Baseline (Leaky)** | 0.857 | 0.533 | 99.8% |
-| **Breakthrough (v19)** | **1.000*** | **0.610** | **33.4% (Random)** |
+| **Breakthrough (v19)** | **1.000*** | **0.592** | **33.4% (Random)** |
 
 *\\*Internal score reflects memorization; external LOSO is the definitive metric for reliability.*
 
