@@ -66,6 +66,7 @@ To support the PhysioNet "one-record-at-a-time" inference requirement, the desig
 
 ---
 
-## 7. Future Directions
-- **Deep Learning Adaptation**: Implementing Domain-Adversarial Neural Networks (DANN) to learn invariant representations directly from raw waveforms.
-- **Temporal Staging**: Utilizing Graph Convolutional Networks (GCN) to model the transitions between sleep stages as a mark of cognitive resilience.
+## 7. Experimental Conclusions & Future Directions
+- **Deep Learning Adaptation (Explored)**: We evaluated Domain-Adversarial Neural Networks (DANN) and Contrastive Learning architectures. We found that for the current data scale ($N=622$), these models suffer from **Biological Saturation**. Complex neural networks tend to memorize hospital-specific noise rather than generalizable pathology, confirming that robust handcrafted features remain the state-of-the-art for this sample size.
+- **Large-Scale Pre-training**: Future gains likely require pre-training on significantly larger, unlabeled PSG repositories ($N > 10,000$) before fine-tuning on the CI-labeled subsets.
+- **Dynamic Biomarker Expansion**: Identifying additional physiological markers in the Autonomic Nervous System (ANS) and respiratory domains to further boost generalizable AUROC beyond the 0.60 ceiling.
