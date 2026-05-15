@@ -136,9 +136,14 @@ def train_model(data_folder, model_folder, verbose):
     
     # 3. Brain-Age Index (BAI) Implementation
     age_feats = [c for c in final_cols if 'rel_power' in c or 'slowing' in c]
-    global_age_reg = Ridge(alpha=10.0).fit(X_norm[age_feats], ages)
     X_norm = X_norm.copy()
-    X_norm["BAI"] = ages - global_age_reg.predict(X_norm[age_feats])
+    if age_feats:
+        # Convert to numpy to avoid sklearn feature-name validation across fit/predict calls.
+        global_age_reg = Ridge(alpha=10.0).fit(X_norm[age_feats].to_numpy(), ages)
+        X_norm["BAI"] = ages - global_age_reg.predict(X_norm[age_feats].to_numpy())
+    else:
+        global_age_reg = Ridge(alpha=10.0).fit(np.zeros((len(X_norm), 1)), ages)
+        X_norm["BAI"] = 0.0
     
     if 'BAI' not in final_cols:
         final_cols.append('BAI')
@@ -200,7 +205,10 @@ def run_model(model_data, record, data_folder, verbose):
         full_df[numeric_cols] = global_qt.transform(full_df[numeric_cols])
     
     full_df = full_df.copy()
-    full_df["BAI"] = actual_age - age_reg.predict(full_df[age_feats])
+    if age_feats:
+        full_df["BAI"] = actual_age - age_reg.predict(full_df[age_feats].to_numpy())
+    else:
+        full_df["BAI"] = 0.0
     
     X_final = full_df[robust_features]
     prob = clf.predict_proba(X_final)[0][1]
