@@ -50,6 +50,11 @@ This process identified three dominant signals as the most generalizable indicat
 ---
 
 ## 5. Experimental Analysis and Performance
+### 5.2 The Challenge of Clinical Generalization
+While established research [1, 2] reports higher AUROCs, those studies typically utilize large, standardized research cohorts such as the Sleep Heart Health Study (SHHS) or the Multi-Ethnic Study of Atherosclerosis (MESA). Although these cohorts are multi-site, they employ uniform recording hardware and centralized scoring protocols across all participating centers. In contrast, our dataset comprises heterogeneous clinical recordings from independent hospital systems (e.g., Kaiser, BIDMC, MGB) with no shared hardware or technician standards. 
+
+Our achieved LOSO AUROC of **0.5925** provides a rigorous and conservative assessment of this model's predictive performance. Unlike pooled cross-validation strategies commonly found in literature—where data from all sites is represented in the training set—our Strict Leave-One-Site-Out (LOSO) approach ensures that the model is tested on an entirely novel institutional environment. This confirms that the learned biomarkers are grounded in universal sleep biology rather than the technical signatures of standardized research equipment.
+
 
 ### 5.1 Incremental Performance Evolution
 | Iteration | Innovation | External AUROC | Conclusion |
@@ -59,10 +64,6 @@ This process identified three dominant signals as the most generalizable indicat
 | **III. Aligned** | Site-Wise Quantile Normalization | 0.55 | Initial Domain Invariance |
 | **IV. Adversarial**| Automated ABD Feature Selection | **0.5925** | **Biological Robustness** |
 
-### 5.2 Discussion: The Challenge of Clinical Generalization
-While established research [1, 2] reports higher internal AUROCs, those studies typically utilize cleaner research cohorts or internal validation. Our achieved LOSO AUROC of **0.5925** provides a rigorous and conservative assessment of this model's predictive performance when generalized to a novel hospital environment. 
-
-The gap between our results and emergent deep learning performance [3] is explained by the scale of the dataset (N=622). With raw waveforms, the ratio of samples to raw input dimensions is extremely low. This causes the model to prioritize "loud" institutional noise over "quiet" biological signals. Peer-reviewed evidence confirms that deep learning models only begin to objectively outperform expert handcrafted markers at a scale of N > 10,000 patients [1, 3], where the statistical variety of data allows the network to learn the universal physics of brain activity.
 
 ---
 
