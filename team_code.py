@@ -161,7 +161,7 @@ def train_model(data_folder, model_folder, verbose):
         'all_features': df.columns.tolist(),
         'transformers': site_transformers,
         'global_transformer': global_qt,
-        'numeric_cols': numeric_cols
+        'numeric_cols': [c for c in numeric_cols if c != 'BAI']
     }
     save_model(model_folder, model_dict)
 
@@ -199,10 +199,11 @@ def run_model(model_data, record, data_folder, verbose):
         feats = get_all_features(physio_data, physio_names, algo_data, algo_names, demo)
     
     full_df = pd.DataFrame([feats]).reindex(columns=all_feature_names, fill_value=0).copy()
+    raw_numeric_cols = [c for c in numeric_cols if c != 'BAI']
     if s_id in site_transformers:
-        full_df[numeric_cols] = site_transformers[s_id].transform(full_df[numeric_cols])
+        full_df[raw_numeric_cols] = site_transformers[s_id].transform(full_df[raw_numeric_cols])
     else:
-        full_df[numeric_cols] = global_qt.transform(full_df[numeric_cols])
+        full_df[raw_numeric_cols] = global_qt.transform(full_df[raw_numeric_cols])
     
     full_df = full_df.copy()
     if age_feats:
