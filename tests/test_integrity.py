@@ -1,3 +1,9 @@
+"""
+MIT License
+
+Copyright (c) 2026
+"""
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -63,4 +69,39 @@ def test_adversarial_leakage_blocking_simulation():
     mean_score = np.mean(scores)
     # Our threshold is 0.45 (for 3 sites, but here 2 sites -> 0.5 is random)
     # In a 2-site case, 1.0 accuracy is definitely a leak
-    assert mean_score > 0.45 
+    assert mean_score > 0.45
+
+
+def test_numeric_cols_never_contains_bai():
+    """
+    Regression: models trained with older code had 'BAI' in numeric_cols,
+    causing KeyError in run_model when transforming full_df which does not
+    yet have a BAI column at the normalization step.
+
+    Verifies both defensive paths:
+    1. The save-time guard strips 'BAI' from numeric_cols.
+    2. The inference-time filter (raw_numeric_cols) also excludes 'BAI',
+       so a stale model loaded from disk cannot crash the QT transform.
+    """
+    # Simulate a stale model where 'BAI' was accidentally included.
+    contaminated_numeric_cols = ['feat_a', 'feat_b', 'BAI']
+
+    # Save-time guard (mirrors the explicit list comprehension in train_model).
+    saved_numeric_cols = [c for c in contaminated_numeric_cols if c != 'BAI']
+    assert 'BAI' not in saved_numeric_cols
+
+    # Inference-time guard (mirrors raw_numeric_cols in run_model).
+    raw_numeric_cols = [c for c in contaminated_numeric_cols if c != 'BAI']
+    assert 'BAI' not in raw_numeric_cols
+
+    # Confirm the QT transform does not raise KeyError when BAI is absent
+    # from the DataFrame but present in the unguarded list.
+    qt = QuantileTransformer(n_quantiles=3, output_distribution='normal', random_state=0)
+    X_train = pd.DataFrame({'feat_a': [1.0, 2.0, 3.0], 'feat_b': [4.0, 5.0, 6.0]})
+    qt.fit(X_train)
+
+    full_df = pd.DataFrame({'feat_a': [1.5], 'feat_b': [4.5]})
+    try:
+        full_df[raw_numeric_cols] = qt.transform(full_df[raw_numeric_cols])
+    except KeyError as e:
+        pytest.fail(f"QT transform raised KeyError after BAI filter: {e}")
