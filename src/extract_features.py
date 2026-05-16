@@ -1,44 +1,128 @@
 """
 MIT License
+
 Copyright (c) 2026
-Consolidates signal cache into a master feature CSV with MANDATORY BIOLOGICAL FILTERING.
+
+Consolidates preprocessed signal cache into a master feature CSV.
+
+All features produced by get_all_features() are preserved — spectral,
+CAISR-derived, and demographic. Metadata columns (SiteID,
+Cognitive_Impairment, BidsFolder) are appended for use by the LOSO
+pipeline. Feature filtering and selection happen downstream in
+team_code.py (ABD step), not here.
 """
-import os, glob, numpy as np, pandas as pd, mne, argparse
-from features import get_all_features
+
+import argparse
+import glob
+import os
+import sys
+
+import mne
+import numpy as np
+import pandas as pd
+
+# Allow `from features import ...` and `from helper_code import ...` when
+# this script is invoked as `python3 src/extract_features.py` from the
+# project root.
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+from features import get_all_features  # noqa: E402
+
+try:
+    from helper_code import ALGORITHMIC_ANNOTATIONS_SUBFOLDER
+except ImportError:
+    ALGORITHMIC_ANNOTATIONS_SUBFOLDER = 'algorithmic_annotations'
+
+
+def _load_caisr(data_dir, site, base_name):
+    """Load CAISR annotation EDF; return (channel_dict, ch_names) or ({}, [])."""
+    path = os.path.join(
+        data_dir, ALGORITHMIC_ANNOTATIONS_SUBFOLDER, site,
+        f'{base_name}_caisr_annotations.edf',
+    )
+    if not os.path.exists(path):
+        return {}, []
+    try:
+        raw = mne.io.read_raw_edf(path, preload=True, verbose=False)
+        return {ch: raw.get_data(picks=ch)[0] for ch in raw.ch_names}, raw.ch_names
+    except Exception as exc:
+        print(f'WARNING: could not load CAISR {path}: {exc}')
+        return {}, []
+
 
 def main():
-    parser = argparse.ArgumentParser(); parser.add_argument("--cache_dir", default="./cache"); parser.add_argument("--data_dir", default="./data"); parser.add_argument("--output", default="features.csv"); args = parser.parse_args()
-    demog_files = glob.glob(os.path.join(args.data_dir, "**/demographics.csv"), recursive=True)
-    if not demog_files: return
-    all_demog = pd.concat([pd.read_csv(f) for f in demog_files], ignore_index=True)
-    all_features = []
-    npz_files = glob.glob(os.path.join(args.cache_dir, "**/*.npz"), recursive=True)
-    
-    # MANDATORY BIOLOGICAL CATEGORIES (Prevents Metadata Leaks)
-    bio_patterns = ['rel_power', 'slowing', 'entropy', 'decay', 'Index', 'TST', 'mean', 'min', 'prob', 'ratio']
+    parser = argparse.ArgumentParser(
+        description='Extract features from preprocessed NPZ cache to a CSV.'
+    )
+    parser.add_argument('--cache_dir', default='./cache')
+    parser.add_argument('--data_dir', default='./data')
+    parser.add_argument('--output', default='features.csv')
+    args = parser.parse_args()
 
+    demog_files = glob.glob(
+        os.path.join(args.data_dir, '**/demographics.csv'), recursive=True
+    )
+    if not demog_files:
+        print('ERROR: no demographics.csv found under', args.data_dir)
+        return
+
+    all_demog = pd.concat(
+        [pd.read_csv(f) for f in demog_files], ignore_index=True
+    )
+
+    npz_files = glob.glob(
+        os.path.join(args.cache_dir, '**/*.npz'), recursive=True
+    )
+    if not npz_files:
+        print('ERROR: no .npz files found under', args.cache_dir)
+        return
+
+    rows = []
     for npz_file in npz_files:
         try:
-            data_npz = np.load(npz_file); physio_data, physio_ch_names = data_npz['data'], data_npz['ch_names']
-            base_name = os.path.basename(npz_file).replace('.npz', '')
-            bids_folder = base_name.split('_')[0]
-            site = os.path.basename(os.path.dirname(npz_file))
-            patient_row = all_demog[all_demog['BidsFolder'] == bids_folder]
-            if patient_row.empty: continue
-            
-            demographics = patient_row.iloc[0].to_dict()
-            # Calculate full feature set
-            raw_feats = get_all_features(physio_data, physio_ch_names, {}, [], demographics)
-            
-            # APPLY THE FILTER: Keep ONLY biology and target labels
-            clean_feats = {k: v for k, v in raw_feats.items() if any(p in k for p in bio_patterns)}
-            clean_feats['label'] = demographics.get('Cognitive_Impairment', -1)
-            clean_feats['SiteID'] = site
-            clean_feats['BidsFolder'] = bids_folder
-            
-            all_features.append(clean_feats)
-        except: continue
+            npz = np.load(npz_file)
+            physio_data = npz['data']
+            physio_ch_names = npz['ch_names'].tolist()
 
-    if all_features:
-        pd.DataFrame(all_features).to_csv(args.output, index=False)
-        print(f"SUCCESS: Saved {len(all_features)} patients with CLEAN BIOLOGY filters.")
+            base_name = os.path.basename(npz_file).replace('.npz', '')
+            # NPZ files are named <bids_folder>_ses-<N>
+            bids_folder = base_name.split('_ses-')[0]
+            site = os.path.basename(os.path.dirname(npz_file))
+
+            patient_row = all_demog[all_demog['BidsFolder'] == bids_folder]
+            if patient_row.empty:
+                print(f'WARNING: no demographics for {bids_folder}, skipping.')
+                continue
+
+            demographics = patient_row.iloc[0].to_dict()
+
+            algo_data, algo_names = _load_caisr(args.data_dir, site, base_name)
+
+            feats = get_all_features(
+                physio_data, physio_ch_names,
+                algo_data, algo_names,
+                demographics,
+            )
+
+            # Append metadata required by the LOSO evaluation script.
+            feats['SiteID'] = site
+            feats['Cognitive_Impairment'] = demographics.get(
+                'Cognitive_Impairment', np.nan
+            )
+            feats['BidsFolder'] = bids_folder
+
+            rows.append(feats)
+
+        except Exception as exc:
+            print(f'WARNING: skipping {npz_file}: {exc}')
+            continue
+
+    if rows:
+        pd.DataFrame(rows).to_csv(args.output, index=False)
+        print(f'Saved {len(rows)} patients to {args.output}.')
+    else:
+        print('No features extracted.')
+
+
+if __name__ == '__main__':
+    main()
