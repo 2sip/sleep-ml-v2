@@ -87,7 +87,7 @@ def train_model(data_folder, model_folder, verbose):
     df = pd.DataFrame(X_list).fillna(0)
     y = np.array(y_list)
     sites = pd.Series(site_list)
-    ages = np.array(age_list)
+    ages = np.nan_to_num(np.array(age_list, dtype=float), nan=0.0)
     
     # 1. Site-Wise Quantile Normalization with Global Fallback
     numeric_df = df.select_dtypes(include=[np.number]).astype(float)

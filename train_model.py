@@ -1,9 +1,3 @@
-"""
-MIT License
-
-Copyright (c) 2026
-"""
-
 #!/usr/bin/env python
 
 # Please do *not* edit this script. We will discard any changes so that we can train the models consistently.
@@ -12,8 +6,8 @@ Copyright (c) 2026
 #
 #   python train_model.py -d data -m model -v
 #
-# where 'data' is a folder containing the Challenge data, 'model' is a folder for saving your model, and , and -v is an optional
-# verbosity flag.
+# where 'data' is a folder containing the Challenge data, 'model' is a folder for saving your model, and -v is an optional verbosity
+# flag.
 
 import argparse
 import sys
