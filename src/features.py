@@ -245,6 +245,37 @@ def extract_caisr_events(caisr_data, sfreq):
       features[feat_name] = np.sum(events) / duration_hrs
   return features
 
+def _get_standardized_race(data, headers):
+  """Maps raw race string to one of: White, Black, Asian, Others, Unavailable."""
+  race_raw = str(data.get(headers['race'], '')).lower()
+  if any(w in race_raw for w in ['white', 'caucasian']):
+    return 'White'
+  if any(w in race_raw for w in ['black', 'african american']):
+    return 'Black'
+  if 'asian' in race_raw:
+    return 'Asian'
+  unavailable = ['unknown', 'unavailable', 'declined', 'unreported', 'nan',
+                 'none', 'not specified', 'prefer not to say']
+  if not race_raw.strip() or any(w == race_raw or w in race_raw for w in unavailable):
+    return 'Unavailable'
+  return 'Others'
+
+
+def _get_standardized_ethnicity(data, headers):
+  """Maps raw ethnicity string to one of: Hispanic, Not Hispanic, Unavailable."""
+  ethnic_raw = str(data.get(headers['ethnicity'], '')).lower().strip()
+  not_hispanic = ['not hispanic', 'non-hispanic', 'non hispanic', 'not latino', 'non-latino']
+  if any(w in ethnic_raw for w in not_hispanic):
+    return 'Not Hispanic'
+  if 'hispanic' in ethnic_raw or 'latino' in ethnic_raw:
+    return 'Hispanic'
+  unavailable = ['unknown', 'unavailable', 'declined', 'unreported', 'nan',
+                 'none', 'not specified', 'prefer not to say']
+  if not ethnic_raw or any(w == ethnic_raw or w in ethnic_raw for w in unavailable):
+    return 'Unavailable'
+  return 'Unavailable'
+
+
 def extract_demographic_features(demographics):
   """
   Extracts a safe, explicitly-named set of demographic predictors.
@@ -259,22 +290,19 @@ def extract_demographic_features(demographics):
   # Import here to keep src/features.py usable as a standalone module during
   # unit tests that mock helper_code, while still resolving correctly at
   # runtime when the challenge root is on sys.path.
-  from helper_code import (
-      load_age, load_bmi, load_sex,
-      get_standardized_race, get_standardized_ethnicity,
-  )
+  from helper_code import load_age, load_bmi, load_sex, HEADERS
 
   feats = {}
   feats['demo_age']              = load_age(demographics)
   feats['demo_bmi']              = load_bmi(demographics)
   feats['demo_sex_male']         = 1.0 if load_sex(demographics) == 'Male' else 0.0
 
-  race = get_standardized_race(demographics)
+  race = _get_standardized_race(demographics, HEADERS)
   feats['demo_race_white']       = 1.0 if race == 'White' else 0.0
   feats['demo_race_black']       = 1.0 if race == 'Black' else 0.0
   feats['demo_race_asian']       = 1.0 if race == 'Asian' else 0.0
 
-  ethnicity = get_standardized_ethnicity(demographics)
+  ethnicity = _get_standardized_ethnicity(demographics, HEADERS)
   feats['demo_ethnicity_hispanic'] = 1.0 if ethnicity == 'Hispanic' else 0.0
 
   return feats
