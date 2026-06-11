@@ -22,7 +22,14 @@ discarded/overwritten by the challenge graders:
 - `train_model.py` — calls `team_code.train_model(data_folder, model_folder, verbose)`.
 - `run_model.py` — calls `team_code.load_model(...)` once, then loops over records
   calling `team_code.run_model(model, record, data_folder, verbose)` per patient.
-- `evaluate_model.py` — scoring harness.
+- `evaluate_model.py` — scoring harness. **It computes raw macro AUROC
+  (`roc_auc_score(..., average='macro')`, evaluate_model.py:42–46) and plain binary
+  F1 (evaluate_model.py:55–58) only — there is no age binning anywhere in this
+  script.** The competition's primary metric, age-conditioned AUROC (per-bin AUROC
+  over 50–59/60–69/70–79/80–89, aggregated), is computed **server-side by the
+  PhysioNet grader** and is **not reproducible locally** via this script. Any agent
+  optimizing for the age-conditioned objective must build its own local evaluator
+  (assigned to Agent 2 in Section 6).
 
 **Consequence:** every implementation change from both agents must land in
 `team_code.py` or under `src/`. Neither agent may add code to the harness scripts.
@@ -202,10 +209,20 @@ the model dict, so it cannot be adjusted without changing code.
   `preprocess_edf` pads short records to exactly 8 hours with constant zeros,
   padding can distort SpO2/respiration statistics (e.g. zero-padding pulls
   `SPO2_min` to 0 and inflates `<90%` counts). Padding is signal-shaped but treated
-  as real data downstream.
+  as real data downstream. **Owner: Agent 2** (feature semantics, not
+  parallelization) — fix or explicitly defer (Section 6).
 - **Duplicate, divergent logic in `src/train.py`.** The research LOSO script uses a
   different ABD threshold (LOSO AUROC > 0.52, site accuracy ≤ chance+0.02) than
   `team_code.py` (0.51 / 0.45 absolute). Two sources of truth for the same step.
+- **`final_cols` / `numeric_cols` list-aliasing hazard** (`team_code.py:135 → 149`).
+  In the ABD fallback, `final_cols = robust_features if robust_features else
+  numeric_cols` makes `final_cols` the **same list object** as `numeric_cols` when
+  `robust_features` is empty. `final_cols.append('BAI')` at line 149 then mutates
+  `numeric_cols` **in place**. This is currently *defused* by line 164's
+  `[c for c in numeric_cols if c != 'BAI']` filter (so it is not a live bug today),
+  but it is fragile, and Agent 2 edits exactly this region (5.4 BAI, 5.2/2.6 ABD
+  fallback). Agent 2 must assign `final_cols = list(robust_features) if
+  robust_features else list(numeric_cols)` to break the alias (see Section 6).
 
 ---
 
@@ -250,6 +267,17 @@ def _extract_patient_features(record: dict, data_folder: str) -> dict:
   returns `{'ok': False, ...}`. It must never raise across the pool boundary. A
   non-binary label (the current `if label not in [0,1]: continue`) is encoded as
   `ok=False` as well. One unreadable EDF must not abort the pool.
+- **Explicit `None` short-circuit (required, not optional).** Immediately after
+  calling `preprocess_edf` (which now returns `(None, [])` on read failure — see
+  Section 4.1), the worker must check `if data is None: return {'ok': False, ...}`
+  and **must never call `get_all_features` with `physio_data=None`.** The blanket
+  `try/except` above is **not** a substitute for this explicit check: relying on the
+  `except` to catch a downstream `None`-deref would mask a designed control path
+  behind an incidental crash. The reason this matters is that
+  `extract_stage_specific_eeg` (features.py:179) dereferences `data.shape[1]` with no
+  `physio_data is None` guard and is reached from `get_all_features` whenever CAISR
+  stage data is present — so passing `None` is a `None`-deref, not a clean skip
+  (see Section 4.1).
 
 ### 3.2 Worker pool strategy — `ProcessPoolExecutor`, not threads
 
@@ -304,11 +332,20 @@ configurable and default low.
 - The existing post-loop guard `if not X_list: raise Exception(...)` must remain so a
   total failure (all patients failed) still surfaces loudly.
 - The per-patient I/O of `load_diagnoses`/`load_demographics` should be moved **out**
-  of the worker: read `demographics.csv` **once** in the parent, build a
-  `{patient_id: (label, demo_dict)}` lookup, and pass the needed scalars into the
-  worker (or have the worker take demographics from the record). This both fixes
-  Section 2.6's repeated-read problem and avoids N re-parses across N workers. This
-  is the boundary where Section 3 and Section 5 touch — see Section 6.
+  of the worker: read `demographics.csv` **once** in the parent, build a lookup, and
+  pass the needed scalars into the worker (or have the worker take demographics from
+  the record). This both fixes Section 2.6's repeated-read problem and avoids N
+  re-parses across N workers. This is the boundary where Section 3 and Section 5
+  touch — see Section 6.
+- **Lookup key must be `(BidsFolder, SessionID)`, not `BidsFolder` alone.** A patient
+  can have multiple sessions, and the patient record granularity is `(BidsFolder,
+  SiteID, SessionID)` (`find_patients` dedups on this, helper_code.py:299–300).
+  `load_demographics` already masks on `(BidsFolder, SessionID)`
+  (helper_code.py:368), but `load_diagnoses` masks on **`BidsFolder` alone**
+  (helper_code.py:481). Keying the parent-side lookup on `BidsFolder` alone therefore
+  **collides across sessions** of one patient. Build the lookup as
+  `{(BidsFolder, SessionID): (label, demo_dict)}` and resolve the label per session,
+  matching `load_demographics`' granularity.
 
 ---
 
@@ -351,6 +388,19 @@ def preprocess_edf(
   `(None, [])`.* `data.shape[0] == len(ch_names)` always holds.
 - **Why:** Section 3's worker contract is "never raise"; pushing the read-failure
   return into `preprocess_edf` keeps that contract clean and testable.
+- **Caller obligation — `get_all_features` must never receive `physio_data=None`.**
+  `extract_stage_specific_eeg` (features.py:179) executes
+  `min_len = min(len(stages_up), data.shape[1])` with **no `physio_data is None`
+  guard**, and it is reached from `get_all_features` whenever CAISR stage data is
+  present (the call is gated on `if caisr_data:`, not on physio availability). So
+  `(None, [])` is a **new** failure mode this change introduces: today
+  `preprocess_edf` never returns `None`, and an unreadable EDF raises before
+  `get_all_features` is ever called. Both callers must therefore short-circuit on
+  `None` and skip `get_all_features` entirely:
+  - **Training worker** (Section 3.1): `if data is None: return {'ok': False, ...}`.
+  - **Inference `run_model`** (Section 6, Agent 1): when `preprocess_edf` returns
+    `(None, [])`, leave `feats = {}` (the default already at team_code.py:196) and
+    skip the `get_all_features` call.
 
 **`get_canonical_channels`, `apply_filters`, `normalize_channel_name`** — **no
 change.** They are pure helpers with stable signatures already imported by
@@ -413,8 +463,16 @@ The keys written by `save_model` (`team_code.py:156–165`) — `model`, `age_re
 `numeric_cols` — are an implicit contract between `train_model` and `run_model`.
 **Any agent that adds state** (e.g. Agent 2 persisting a tuned threshold or a
 missing-value mask) **must add keys, never rename or remove existing ones**, and
-`run_model` must tolerate older dicts (use `.get` with defaults). This is the only
-channel by which train-time decisions reach inference.
+`run_model` must tolerate older dicts. This is the only channel by which train-time
+decisions reach inference.
+
+**Concrete implementation requirement (not just a contract note).** The current
+`run_model` reads every existing key by hard indexing (`model_data['model']`,
+`model_data['age_reg']`, etc., team_code.py:175–182). For **new** keys Agent 2 adds
+(threshold, missing-value mask, etc.), `run_model` **must** read them with
+`.get(key, default)` — e.g. `threshold = model_data.get('threshold', 0.5)` — never
+hard indexing. Hard-indexing a new key would raise `KeyError` against any model dict
+written before that key existed. This is an explicit Agent 2 task in Section 6.
 
 ---
 
@@ -520,14 +578,27 @@ never opens, the two agents edit **disjoint** functions.
   return-`(None, [])`-on-failure contract (Section 4.1). May add a parallel helper
   for the research `process_site` path **without** altering `preprocess_edf`'s
   output shape/dtype.
+- **Inference None-guard in `run_model`** (C1; assigned to Agent 1 because the
+  `(None, [])` contract is Agent 1's change and the guard is `feats = {}` plumbing,
+  not ML semantics). When `preprocess_edf` returns `(None, [])` in `run_model`
+  (team_code.py:197–199), leave `feats = {}` (the default already at
+  team_code.py:196) and **skip the `get_all_features` call entirely**. This is the
+  one inference-path edit Agent 1 makes; it does not touch the ML body. Without it,
+  an unreadable EDF at inference raises through the uneditable `run_model.py` harness
+  (which defaults to `allow_failures=False`, run_model.py:76–82) and aborts the whole
+  run, writing zero predictions for every patient.
 - Add `max_workers` configuration (env var / default 4).
-- Tests for the worker/collector (ordering determinism, exception isolation).
+- Tests for the worker/collector (ordering determinism, exception isolation), and a
+  test that `run_model` with an unreadable physio EDF returns a prediction (does not
+  raise).
 
 ### Agent 1 — MAY NOT touch:
 
 - The harness scripts (`train_model.py`, `run_model.py`, `evaluate_model.py`).
 - Normalization, ABD, BAI, classifier code, or the threshold (everything from
-  `team_code.py:87` to `save_model`, and all of `run_model`).
+  `team_code.py:87` to `save_model`, and all of `run_model` **except** the single
+  inference None-guard around `preprocess_edf`/`get_all_features` at
+  team_code.py:197–199, explicitly assigned to Agent 1 above).
 - `src/features.py` feature logic or `get_all_features` keys/values.
 - The `model.sav` dict schema.
 
@@ -538,11 +609,37 @@ never opens, the two agents edit **disjoint** functions.
   guard (2.6), BAI definition (5.4), missing-value policy replacing `fillna(0)`
   (5.3), threshold tuning + persistence (2.5/5.4), and the corresponding parts of
   `run_model` (apply persisted threshold, missing-value handling, BAI).
+- **Break the `final_cols`/`numeric_cols` list alias** (M2; team_code.py:135). When
+  assigning the ABD fallback, use `final_cols = list(robust_features) if
+  robust_features else list(numeric_cols)` so `final_cols.append('BAI')` (line 149)
+  cannot mutate `numeric_cols` in place.
+- **`.get`-with-default reads in `run_model` for any new model-dict key** (M4). Any
+  state Agent 2 adds (threshold, missing-value mask) must be read as
+  `model_data.get(key, default)`, never hard-indexed (Section 4.3).
+- **Build `evaluate_loso.py`, a local LOSO age-conditioned evaluator** (C2; required
+  before any 5.4 recommendation can be validated). `evaluate_model.py` computes only
+  raw macro AUROC and binary F1 (Section 1.1); the age-conditioned metric is computed
+  server-side and is not reproducible by it. `evaluate_loso.py` must, over a LOSO
+  split, compute and report:
+  - Raw AUROC (overall, pooled).
+  - Per-bin AUROC for age bins 50–59, 60–69, 70–79, 80–89.
+  - Age-conditioned AUROC = unweighted mean of the per-bin AUROCs.
+  - F-measure at the tuned decision threshold.
+  Without this, within-bin feature selection (5.4), BAI re-evaluation (5.4), and
+  threshold tuning (2.5/5.4) are all optimized blind.
+- **`SPO2_T90` / event-rate padding distortion** (M5; Section 2.6). This is a feature
+  *semantics* issue, not a parallelization issue, so it is Agent 2's. Constant zero
+  padding to 8 hours pulls `SPO2_min`→0 and inflates `<90%` counts (`SPO2_T90`
+  divides by `sfreq*60`, features.py:109), which biases short records (clustered by
+  site/age) against the age-conditioned metric. Agent 2 must either fix the affected
+  feature computations to ignore padded regions (e.g. carry a true-length mask) or
+  **explicitly defer** it with a recorded rationale; it must not be left unowned.
 - `src/features.py`: enforce the key-set / finite-value invariants of Section 4.2;
   may add features. Must keep `get_all_features`'s **argument** signature.
 - The `model.sav` dict: **add** keys for new state (threshold, masks); never rename
   or drop existing keys; `run_model` must `.get`-with-default for new keys.
-- Tests for selection criteria, threshold behavior, and missing-value handling.
+- Tests for selection criteria, threshold behavior, missing-value handling, and the
+  `evaluate_loso.py` per-bin/age-conditioned aggregation.
 
 ### Agent 2 — MAY NOT touch:
 
