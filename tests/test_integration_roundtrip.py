@@ -36,7 +36,6 @@ import tempfile
 
 import numpy as np
 import pandas as pd
-import pytest
 from unittest.mock import patch
 
 
@@ -207,13 +206,9 @@ def test_run_model_inference_none_guard_skips_get_all_features():
     get_all_features is NEVER called (the explicit None guard prevents the
     AttributeError on None.shape inside extract_stage_specific_eeg).
 
-    KNOWN BUG (documented in TEST_COVERAGE_REPORT.md): the None guard is
-    incomplete. With feats={}, the reindex step fills every feature with NaN.
-    Because a normal model has non-empty age_feats (any rel_power / slowing
-    column), the downstream BAI step calls age_reg.predict(...) on an all-NaN
-    age_feats vector, and Ridge rejects NaN -> ValueError. So run_model raises
-    AFTER the guard has done its job. This test pins both facts: the guard
-    fires (get_all_features not called) AND the current crash behavior.
+    run_model must degrade gracefully: BAI falls back to 0.0 when the
+    all-NaN age_feats guard fires (fix/run-model-nan-guard, PR #14), so the
+    function returns a valid (bool, float) instead of raising ValueError.
     """
     import team_code
     from helper_code import HEADERS
@@ -221,7 +216,7 @@ def test_run_model_inference_none_guard_skips_get_all_features():
     collected = _make_collected_data(seed=3)
     with tempfile.TemporaryDirectory() as tmp:
         model_dict, _, data_folder = _train_on_synthetic(tmp, collected)
-        # Precondition for the documented bug: model has non-empty age_feats.
+        # Precondition: model has non-empty age_feats so the NaN path is exercised.
         assert model_dict['age_feats'], "expected a realistic model with age_feats"
 
         record = {
@@ -238,12 +233,13 @@ def test_run_model_inference_none_guard_skips_get_all_features():
              patch('team_code.load_demographics', side_effect=_fake_demo), \
              patch('team_code.preprocess_edf', return_value=(None, [])), \
              patch('team_code.get_all_features') as mock_gaf:
-            # The guard prevents get_all_features(None); the all-NaN BAI input
-            # then crashes Ridge.predict downstream (documented main-code bug).
-            with pytest.raises(ValueError, match='NaN'):
-                team_code.run_model(model_dict, record, data_folder, verbose=False)
-            # The guard half of the contract still holds.
+            pred, prob = team_code.run_model(model_dict, record, data_folder, verbose=False)
+            # Guard fires — get_all_features never called with None physio.
             mock_gaf.assert_not_called()
+            # Degrades gracefully: valid (bool, float) with prob in [0, 1].
+            assert isinstance(pred, bool)
+            assert isinstance(prob, float)
+            assert 0.0 <= prob <= 1.0
 
 
 def test_run_model_uses_actual_age_for_residualizers():
