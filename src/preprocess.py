@@ -3,6 +3,7 @@ MIT License
 Copyright (c) 2026
 Standardization and Preprocessing for clinical EDF files.
 """
+from __future__ import annotations
 import os, glob, mne, numpy as np, pandas as pd, argparse
 from scipy.signal import butter, filtfilt, iirnotch
 
@@ -61,25 +62,42 @@ def get_canonical_channels(raw):
     if not data_list: return None, []
     return np.concatenate(data_list, axis=0), found_names
 
-def preprocess_edf(edf_path, target_sfreq=100, duration_hrs=8):
-    raw = mne.io.read_raw_edf(edf_path, preload=True, verbose=False)
-    data, ch_names = get_canonical_channels(raw)
-    if data is None:
-        raw.resample(target_sfreq); data = raw.get_data()
-        ch_names = [normalize_channel_name(ch) for ch in raw.ch_names]
-    else:
-        info = mne.create_info(ch_names=ch_names, sfreq=raw.info['sfreq'], ch_types='eeg')
-        raw_std = mne.io.RawArray(data, info, verbose=False); raw_std.resample(target_sfreq)
-        data = raw_std.get_data()
-    for i, ch_name in enumerate(ch_names):
-        if any(eeg in ch_name for eeg in ['F3', 'F4', 'C3', 'C4', 'O1', 'O2']): data[i] = apply_filters(data[i], target_sfreq, 'EEG')
-        elif 'RESP' in ch_name: data[i] = apply_filters(data[i], target_sfreq, 'RESP')
-        elif 'EKG' in ch_name or 'ECG' in ch_name: data[i] = apply_filters(data[i], target_sfreq, 'ECG')
-        elif 'EMG' in ch_name or 'CHIN' in ch_name: data[i] = apply_filters(data[i], target_sfreq, 'EMG')
-    target_samples = int(duration_hrs * 3600 * target_sfreq)
-    if data.shape[1] > target_samples: data = data[:, :target_samples]
-    else: data = np.pad(data, ((0, 0), (0, max(0, target_samples - data.shape[1]))), mode='constant')
-    return data, ch_names
+def preprocess_edf(
+    edf_path: str,
+    target_sfreq: int = 100,
+    duration_hrs: int = 8,
+) -> tuple[np.ndarray | None, list[str]]:
+    """Load, montage-standardize, filter, and crop/pad one physio EDF.
+
+    Returns (data, ch_names) where data is shape (n_channels, n_samples) and
+    n_samples == duration_hrs*3600*target_sfreq, or (None, []) if the file
+    cannot be read or yields no usable channels. data.shape[0] == len(ch_names)
+    always holds when data is not None.
+    """
+    try:
+        raw = mne.io.read_raw_edf(edf_path, preload=True, verbose=False)
+    except Exception:
+        return None, []
+    try:
+        data, ch_names = get_canonical_channels(raw)
+        if data is None:
+            raw.resample(target_sfreq); data = raw.get_data()
+            ch_names = [normalize_channel_name(ch) for ch in raw.ch_names]
+        else:
+            info = mne.create_info(ch_names=ch_names, sfreq=raw.info['sfreq'], ch_types='eeg')
+            raw_std = mne.io.RawArray(data, info, verbose=False); raw_std.resample(target_sfreq)
+            data = raw_std.get_data()
+        for i, ch_name in enumerate(ch_names):
+            if any(eeg in ch_name for eeg in ['F3', 'F4', 'C3', 'C4', 'O1', 'O2']): data[i] = apply_filters(data[i], target_sfreq, 'EEG')
+            elif 'RESP' in ch_name: data[i] = apply_filters(data[i], target_sfreq, 'RESP')
+            elif 'EKG' in ch_name or 'ECG' in ch_name: data[i] = apply_filters(data[i], target_sfreq, 'ECG')
+            elif 'EMG' in ch_name or 'CHIN' in ch_name: data[i] = apply_filters(data[i], target_sfreq, 'EMG')
+        target_samples = int(duration_hrs * 3600 * target_sfreq)
+        if data.shape[1] > target_samples: data = data[:, :target_samples]
+        else: data = np.pad(data, ((0, 0), (0, max(0, target_samples - data.shape[1]))), mode='constant')
+        return data, ch_names
+    except Exception:
+        return None, []
 
 def process_site(site_path, cache_dir):
     os.makedirs(cache_dir, exist_ok=True)
