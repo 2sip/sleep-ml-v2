@@ -189,8 +189,6 @@ def train_model(data_folder, model_folder, verbose):
     if not X_list:
         raise Exception("No valid patient data found for training.")
 
-    # Task 2: No fillna(0) — HistGradientBoostingClassifier handles np.nan natively
-    # (scikit-learn 1.6.0, pinned in requirements.txt).
     df = pd.DataFrame(X_list)
     y = np.array(y_list)
     sites = pd.Series(site_list)
@@ -199,7 +197,12 @@ def train_model(data_folder, model_folder, verbose):
     # 1. Site-Wise Quantile Normalization with Global Fallback
     numeric_df = df.select_dtypes(include=[np.number]).astype(float)
     numeric_cols = numeric_df.columns.tolist()
-    X_norm = numeric_df.copy()
+    # QuantileTransformer, Ridge (residualization), and RandomForest (ABD) all
+    # require NaN-free input. Fill NaN with 0 for these intermediate steps.
+    # HistGradientBoostingClassifier handles NaN natively, but after QT
+    # normalization the features are dense anyway.
+    numeric_df_filled = numeric_df.fillna(0)
+    X_norm = numeric_df_filled.copy()
 
     # Apply Global Normalization first to ensure no raw values remain
     global_qt = QuantileTransformer(
@@ -207,7 +210,7 @@ def train_model(data_folder, model_folder, verbose):
         n_quantiles=min(len(df), 100),
         random_state=42,
     )
-    X_norm[:] = global_qt.fit_transform(numeric_df)
+    X_norm[:] = global_qt.fit_transform(numeric_df_filled)
 
     # Apply Site-Specific Overwrite
     site_transformers = {}
@@ -219,7 +222,7 @@ def train_model(data_folder, model_folder, verbose):
                 n_quantiles=min(mask.sum(), 100),
                 random_state=42,
             )
-            X_norm.loc[mask] = qt.fit_transform(numeric_df.loc[mask])
+            X_norm.loc[mask] = qt.fit_transform(numeric_df_filled.loc[mask])
             site_transformers[s] = qt
 
     # 2. Age Residualization (Task 3)
