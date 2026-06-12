@@ -408,7 +408,12 @@ def run_model(model_data, record, data_folder, verbose):
 
     full_df = full_df.copy()
     if age_feats:
-        full_df["BAI"] = actual_age - age_reg.predict(full_df[age_feats].to_numpy())
+        bai_inputs = full_df[age_feats].to_numpy()
+        if np.isnan(bai_inputs).all():
+            # physio unavailable (preprocess_edf returned None) — degrade gracefully
+            full_df["BAI"] = 0.0
+        else:
+            full_df["BAI"] = actual_age - age_reg.predict(bai_inputs)
     else:
         full_df["BAI"] = 0.0
 

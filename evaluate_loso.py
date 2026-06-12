@@ -94,7 +94,6 @@ def adversarial_biomarker_discovery(
     y: pd.Series,
     sites: pd.Series,
     numeric_cols: list,
-    ban_threshold: float = 0.45,
     loso_threshold: float = 0.51,
     age_stratified: bool = False,
     ages: np.ndarray = None,
@@ -108,7 +107,6 @@ def adversarial_biomarker_discovery(
     y             : Binary label Series.
     sites         : Site label Series.
     numeric_cols  : Candidate feature names.
-    ban_threshold : Site-predictability ban threshold.
     loso_threshold: AUROC selection threshold.
     age_stratified: If True, use age-stratified AUROC instead of pooled AUROC.
     ages          : Age array (required when age_stratified=True).
@@ -124,9 +122,10 @@ def adversarial_biomarker_discovery(
     logo = LeaveOneGroupOut()
 
     # --- Ban features that predict site identity ---
+    # Chance-relative threshold: ban if accuracy exceeds max site frequency + margin.
+    # Matches team_code.py ABD logic exactly (no absolute 0.45 floor).
     max_class_freq = sites.value_counts(normalize=True).max()
-    effective_ban = max_class_freq + 0.05  # chance-relative ban threshold
-    ban_threshold_actual = max(ban_threshold, effective_ban)
+    ban_threshold_actual = max_class_freq + 0.05
 
     banned = set()
     for col in numeric_cols:
