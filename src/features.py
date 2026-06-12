@@ -106,6 +106,11 @@ def extract_spo2_features(data, sfreq, ch_names):
   if np.nanmean(signal) < 1.0: signal = signal * 100
   features['SPO2_mean'] = np.nanmean(signal)
   features['SPO2_min'] = np.nanmin(signal)
+  # TODO(Task 7): SPO2_T90 is computed over the full padded signal length rather
+  # than the actual (non-padded) recording length. If the EDF was zero-padded to a
+  # standard epoch boundary, the denominator includes padding samples which dilutes
+  # T90 for shorter recordings. Fixing this requires propagating actual record-length
+  # metadata through preprocess_edf; deferred to a follow-up PR.
   features['SPO2_T90'] = np.sum(signal < 90) / (sfreq * 60)
   
   # Calculate desaturation drops
