@@ -101,8 +101,13 @@ def _collect_patient_data(
     the input patients list (failures dropped).
     """
     if max_workers is None:
-        max_workers = min(os.cpu_count() or 1,
-                          int(os.environ.get('SLEEP_ML_MAX_WORKERS', '4')))
+        # Default to all available cores; cap via SLEEP_ML_MAX_WORKERS env var
+        # if memory pressure requires it (each worker loads one full EDF ~400 MB).
+        env_cap = os.environ.get('SLEEP_ML_MAX_WORKERS')
+        if env_cap is not None:
+            max_workers = int(env_cap)
+        else:
+            max_workers = os.cpu_count() or 1
 
     valid_records, valid_labels, valid_demos = [], [], []
     for record in patients:
@@ -178,8 +183,7 @@ def train_model(data_folder, model_folder, verbose):
         label_demo_lookup[(p_id, ses_id)] = (label_val, demo_dict)
 
     if verbose:
-        logger.info("Extracting Robust Biomarkers (parallel, max_workers=%d)...",
-                    min(os.cpu_count() or 1, int(os.environ.get('SLEEP_ML_MAX_WORKERS', '4'))))
+        logger.info("Extracting Robust Biomarkers (parallel, max_workers=auto)...")
     X_list, y_list, site_list, age_list = _collect_patient_data(
         data_folder, patients, label_demo_lookup, verbose
     )
