@@ -391,10 +391,11 @@ def run_model(model_data, record, data_folder, verbose):
         if physio_data is not None:
             feats = get_all_features(physio_data, physio_names, algo_data, algo_names, demo)
 
-    # fill_value=np.nan — HistGradientBoostingClassifier handles NaN natively
-    # (scikit-learn 1.6.0, pinned in requirements.txt).
+    # fill_value=0 matches training (numeric_df_filled = numeric_df.fillna(0)).
+    # QuantileTransformer and Ridge do not accept NaN; using 0 for missing
+    # channels is consistent with how missing features are handled at train time.
     full_df = pd.DataFrame([feats]).reindex(
-        columns=all_feature_names, fill_value=np.nan
+        columns=all_feature_names, fill_value=0
     ).copy()
     raw_numeric_cols = [c for c in numeric_cols if c != 'BAI']
     if s_id in site_transformers:
@@ -411,12 +412,10 @@ def run_model(model_data, record, data_folder, verbose):
 
     full_df = full_df.copy()
     if age_feats:
-        bai_inputs = full_df[age_feats].to_numpy()
-        if np.isnan(bai_inputs).all():
-            # physio unavailable (preprocess_edf returned None) — degrade gracefully
-            full_df["BAI"] = 0.0
-        else:
-            full_df["BAI"] = actual_age - age_reg.predict(bai_inputs)
+        # nan_to_num guards against any residual NaN (e.g. partial channel
+        # coverage where only some BAI features are missing).
+        bai_inputs = np.nan_to_num(full_df[age_feats].to_numpy(), nan=0.0)
+        full_df["BAI"] = actual_age - age_reg.predict(bai_inputs)
     else:
         full_df["BAI"] = 0.0
 
