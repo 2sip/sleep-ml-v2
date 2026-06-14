@@ -155,8 +155,9 @@ def test_train_load_roundtrip_produces_all_model_keys():
     assert not missing, f"Model dict missing required keys: {missing}"
     # New keys must carry the right types.
     assert isinstance(model_dict['threshold'], float)
+    # age_residualizers is kept as an empty dict for backward compat; residualization
+    # was disabled after LOSO ablation showed it hurt AC-AUROC in the 3-site regime.
     assert isinstance(model_dict['age_residualizers'], dict)
-    assert len(model_dict['age_residualizers']) > 0
     # numeric_cols must not contain BAI (save-time guard).
     assert 'BAI' not in model_dict['numeric_cols']
 
@@ -242,17 +243,17 @@ def test_run_model_inference_none_guard_skips_get_all_features():
             assert 0.0 <= prob <= 1.0
 
 
-def test_run_model_uses_actual_age_for_residualizers():
-    """Section 2: age_residualizers are applied using the test subject's actual
-    age. Two different ages must yield different residualized inputs and hence
-    (generally) different probabilities for the same raw features."""
+def test_run_model_uses_actual_age_for_bai():
+    """BAI = actual_age - age_reg.predict(age_feats). Two different test-subject
+    ages with the same raw features must yield different BAI values and hence
+    different probabilities (age affects inference via BAI, not residualization)."""
     import team_code
     from helper_code import HEADERS
 
     collected = _make_collected_data(seed=4)
     with tempfile.TemporaryDirectory() as tmp:
         model_dict, _, data_folder = _train_on_synthetic(tmp, collected)
-        assert model_dict['age_residualizers'], "expected non-empty residualizers"
+        assert model_dict['age_feats'], "expected non-empty age_feats for BAI"
 
         record = {
             HEADERS['bids_folder']: 'sub-000',
@@ -276,10 +277,10 @@ def test_run_model_uses_actual_age_for_residualizers():
         _, prob_young = run_at_age(52)
         _, prob_old = run_at_age(88)
 
-    # Residualization subtracts a (generally) different age-predicted value,
-    # so the model input — and the probability — differ across ages.
+    # BAI = actual_age - age_reg.predict(age_feats) varies with actual_age,
+    # so the same raw features at different ages yield different classifier inputs.
     assert prob_young != prob_old, (
-        "Age residualizers should change inference output across ages"
+        "BAI should cause different probabilities for different patient ages"
     )
 
 

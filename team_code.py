@@ -31,8 +31,6 @@ from src.preprocess import apply_filters, get_canonical_channels, preprocess_edf
 logger = logging.getLogger(__name__)
 
 # Age bins used for age-conditioned AUROC (primary PhysioNet 2026 metric).
-_AGE_BINS = [(50, 59), (60, 69), (70, 79), (80, 89)]
-_MIN_BIN_PATIENTS = 10
 
 
 def resolve_data_folder(data_folder):
@@ -225,21 +223,17 @@ def train_model(data_folder, model_folder, verbose):
             X_norm.loc[mask] = qt.fit_transform(numeric_df_filled.loc[mask])
             site_transformers[s] = qt
 
-    # 2. Age Residualization (Task 3)
-    # Residualise each numeric feature against age using Ridge (alpha=1).
-    # This removes linear age confounding from every feature before ABD and training.
-    age_residualizers = {}
-    for col in numeric_cols:
-        reg = Ridge(alpha=1.0).fit(ages.reshape(-1, 1), X_norm[col].values)
-        X_norm[col] = X_norm[col].values - reg.predict(ages.reshape(-1, 1))
-        age_residualizers[col] = reg
+    # 2. Adversarial Biomarker Discovery (ABD)
+    # LOSO ablation showed age residualization and age-stratified selection both
+    # hurt AC-AUROC in this 3-site dataset (insufficient within-bin power).
+    # Use standard pooled LOSO AUROC > 0.51 with chance-relative site ban.
+    age_residualizers = {}  # kept for backward-compat with run_model (.get default)
 
-    # 3. Adversarial Biomarker Discovery (ABD) — Task 4
     logo = LeaveOneGroupOut()
     robust_features = []
 
     if len(sites.unique()) > 1:
-        # A. Feature Banning: chance-relative ban (Task 4)
+        # A. Feature Banning: chance-relative ban
         max_class_site_frequency = sites.value_counts(normalize=True).max()
         effective_ban_threshold = max_class_site_frequency + 0.05
         banned_features = []
@@ -253,37 +247,26 @@ def train_model(data_folder, model_folder, verbose):
 
         candidate_cols = [c for c in numeric_cols if c not in banned_features]
 
-        # B. Age-Stratified Robust Selection: mean age-bin AUROC > 0.53 (Task 4)
+        # B. Pooled LOSO AUROC > 0.51
         col_scores = {}
         for col in candidate_cols:
-            bin_aucs_per_fold = [[] for _ in _AGE_BINS]
+            scores = []
             for tr, val in logo.split(X_norm, y, sites):
                 if len(np.unique(y[val])) < 2:
                     continue
                 m = LogisticRegression(solver='liblinear').fit(
                     X_norm.iloc[tr][[col]], y[tr]
                 )
-                probs_val = m.predict_proba(X_norm.iloc[val][[col]])[:, 1]
-                ages_val = ages[val]
-                y_val = y[val]
-                for bi, (lo, hi) in enumerate(_AGE_BINS):
-                    bin_mask = (ages_val >= lo) & (ages_val <= hi)
-                    if bin_mask.sum() < _MIN_BIN_PATIENTS or len(np.unique(y_val[bin_mask])) < 2:
-                        continue
-                    bin_aucs_per_fold[bi].append(
-                        roc_auc_score(y_val[bin_mask], probs_val[bin_mask])
-                    )
-
-            per_bin_means = [np.mean(v) for v in bin_aucs_per_fold if v]
-            col_scores[col] = float(np.mean(per_bin_means)) if per_bin_means else 0.0
-            if col_scores[col] > 0.53:
+                scores.append(
+                    roc_auc_score(y[val], m.predict_proba(X_norm.iloc[val][[col]])[:, 1])
+                )
+            col_scores[col] = float(np.mean(scores)) if scores else 0.0
+            if col_scores[col] > 0.51:
                 robust_features.append(col)
 
-        # Fallback: if ABD selects zero features, use top-10 by age-stratified AUROC (Task 4)
+        # Fallback: if ABD selects zero features, use top-10 by pooled LOSO AUROC
         if not robust_features:
-            logger.warning(
-                'ABD selected 0 features; falling back to top-10 by age-stratified AUROC.'
-            )
+            logger.warning('ABD selected 0 features; falling back to top-10 by LOSO AUROC.')
             ranked = sorted(col_scores.items(), key=lambda kv: kv[1], reverse=True)
             robust_features = [c for c, _ in ranked[:10]]
 
@@ -404,11 +387,6 @@ def run_model(model_data, record, data_folder, verbose):
         )
     else:
         full_df[raw_numeric_cols] = global_qt.transform(full_df[raw_numeric_cols])
-
-    # Task 3: apply frozen age residualizers using test subject's actual age
-    for col, reg in age_residualizers.items():
-        if col in full_df.columns:
-            full_df[col] = full_df[col].values - reg.predict([[actual_age]])[0]
 
     full_df = full_df.copy()
     if age_feats:
