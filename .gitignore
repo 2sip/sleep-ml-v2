@@ -11,9 +11,8 @@ cache/
 *.pt
 *.npz
 global_signal_cache/
-model_v*/
+model_*/
 predictions_*/
-model_master_final/model.sav
 
 # Logs
 *.log
@@ -36,5 +35,4 @@ audit/
 scores.txt
 *.tmp
 final_sleep_ci_model.joblib
-model_master_final/
 docs/IEEE_PAPER.tex

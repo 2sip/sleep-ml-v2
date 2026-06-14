@@ -1,31 +1,48 @@
-# Dockerignore to keep the image lean
+# Exclude everything not needed for the PhysioNet challenge runtime.
+# Required files: team_code.py, train_model.py, run_model.py, helper_code.py,
+#                 src/, requirements.txt, Dockerfile, AUTHORS.txt, LICENSE.txt, README.md
+
+# Version control and tooling
 .git
+.github
 .venv
+.pytest_cache
+.antigravitycli
+.claude
 __pycache__
 *.pyc
-.pytest_cache
-data
-cache
-model_v*
-predictions_v*
-*.npy
+*.pyo
+
+# Local model artefacts — all versioned model directories
+model_*/
+predictions_*/
+global_signal_cache/
+final_sleep_ci_model.joblib
 *.sav
-global_signal_cache
-loso_log.txt
-loso_final_run.log
+*.joblib
+*.npy
+*.pt
+
+# Local experiment artefacts
+scores.txt
+phases_table.tmp
+*.log
+*.tmp
 *.csv
-!demographics.csv
-!all_patients_features.csv
-!team_code.py
-!helper_code.py
-!train_model.py
-!run_model.py
-!evaluate_model.py
-!requirements.txt
-!Dockerfile
-!src/
-!docs/
+
+# Infrastructure and CI not needed at runtime
+terraform/
+.github/
+
+# Development tooling and docs not needed at runtime
+tests/
 research/
 audit/
-global_signal_cache/
-loso_final_run.log
+docs/
+evaluate_loso.py
+evaluate_model.py
+TEST_COVERAGE_REPORT.md
+TESTING.md
+HOWTO.md
+CONTRIBUTING.md
+LICENSE.md
