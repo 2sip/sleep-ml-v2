@@ -7,7 +7,57 @@ from __future__ import annotations
 import os, glob, mne, numpy as np, pandas as pd, argparse
 from scipy.signal import butter, filtfilt, iirnotch
 
+# Canonical channel definitions at module level so _find_needed_picks can use
+# them without constructing local dicts on every call.
+_CANONICAL_MAP = {
+    'F3-M2': ['F3-M2', 'F3:M2', 'F3/M2', 'F3-A2', 'F3:A2', 'F3-REF', 'F3:REF'],
+    'F4-M1': ['F4-M1', 'F4:M1', 'F4/M1', 'F4-A1', 'F4:A1', 'F4-REF', 'F4:REF'],
+    'C3-M2': ['C3-M2', 'C3:M2', 'C3/M2', 'C3-A2', 'C3:A2', 'C3-REF', 'C3:REF'],
+    'C4-M1': ['C4-M1', 'C4:M1', 'C4/M1', 'C4-A1', 'C4-A1', 'C4-REF', 'C4:REF'],
+    'O1-M2': ['O1-M2', 'O1:M2', 'O1/M2', 'O1-A2', 'O1:A2', 'O1-REF', 'O1:REF'],
+    'O2-M1': ['O2-M1', 'O2:M1', 'O2/M1', 'O2-A1', 'O2:A1', 'O2-REF', 'O2:REF'],
+    'SPO2': ['SPO2', 'SAO2', 'SPO2_AVG', 'SPO2-REF', 'SAO2_AVG'],
+    'RESP_THORAX': ['THORAX', 'CHEST', 'THROAT', 'CHEST_EFFORT', 'THORAX_EFFORT'],
+    'RESP_ABDOMEN': ['ABDOMINAL', 'ABDOMEN', 'ABD', 'ABDO_EFFORT', 'ABD_EFFORT'],
+    'RESP_AIRFLOW': ['AIRFLOW', 'C-FLOW', 'CFLOW', 'FLOW_DR', 'NASAL PRESSURE', 'NPT', 'THERM', 'THERMISTOR', 'PTAF', 'FLOW'],
+}
+_COMP_ALIASES = {
+    'F3': ['F3', 'EEG F3', 'F3-REF'], 'F4': ['F4', 'EEG F4', 'F4-REF'],
+    'C3': ['C3', 'EEG C3', 'C3-REF'], 'C4': ['C4', 'EEG C4', 'C4-REF'],
+    'O1': ['O1', 'EEG O1', 'O1-REF'], 'O2': ['O2', 'EEG O2', 'O2-REF'],
+    'M1': ['M1', 'A1', 'EEG M1', 'EEG A1', 'REF', 'M1-REF'],
+    'M2': ['M2', 'A2', 'EEG M2', 'EEG A2', 'REF', 'M2-REF'],
+}
+
+
 def normalize_channel_name(name): return name.upper().replace(':', '-').strip()
+
+
+def _find_needed_picks(ch_names_raw: list[str]) -> list[int]:
+    """Return sorted indices of channels needed for canonical channel extraction.
+
+    Used with preload=False so MNE loads only required channels from disk,
+    cutting per-worker RAM from ~30-channel EDF (~800 MB) to ~10 channels (~270 MB).
+    Returns [] when no canonical channels are identifiable (caller loads all channels).
+    """
+    ch_upper = [c.upper() for c in ch_names_raw]
+    needed: set[int] = set()
+    for target, aliases in _CANONICAL_MAP.items():
+        direct = next((i for i, c in enumerate(ch_upper) if c in aliases), None)
+        if direct is not None:
+            needed.add(direct)
+        elif '-' in target:
+            base_k, ref_k = target.split('-')
+            for a in _COMP_ALIASES.get(base_k, []):
+                if a in ch_upper:
+                    needed.add(ch_upper.index(a))
+                    break
+            for a in _COMP_ALIASES.get(ref_k, []):
+                if a in ch_upper:
+                    needed.add(ch_upper.index(a))
+                    break
+    return sorted(needed)
+
 
 def apply_filters(data, sfreq, ch_type):
     for freq in [50, 60]:
@@ -24,43 +74,26 @@ def apply_filters(data, sfreq, ch_type):
     b, a = butter(4, [low, high], btype='bandpass', fs=sfreq)
     return filtfilt(b, a, data)
 
+
 def get_canonical_channels(raw):
-    canonical_map = {
-        'F3-M2': ['F3-M2', 'F3:M2', 'F3/M2', 'F3-A2', 'F3:A2', 'F3-REF', 'F3:REF'],
-        'F4-M1': ['F4-M1', 'F4:M1', 'F4/M1', 'F4-A1', 'F4:A1', 'F4-REF', 'F4:REF'],
-        'C3-M2': ['C3-M2', 'C3:M2', 'C3/M2', 'C3-A2', 'C3:A2', 'C3-REF', 'C3:REF'],
-        'C4-M1': ['C4-M1', 'C4:M1', 'C4/M1', 'C4-A1', 'C4-A1', 'C4-REF', 'C4:REF'],
-        'O1-M2': ['O1-M2', 'O1:M2', 'O1/M2', 'O1-A2', 'O1:A2', 'O1-REF', 'O1:REF'],
-        'O2-M1': ['O2-M1', 'O2:M1', 'O2/M1', 'O2-A1', 'O2:A1', 'O2-REF', 'O2:REF'],
-        'SPO2': ['SPO2', 'SAO2', 'SPO2_AVG', 'SPO2-REF', 'SAO2_AVG'],
-        'RESP_THORAX': ['THORAX', 'CHEST', 'THROAT', 'CHEST_EFFORT', 'THORAX_EFFORT'],
-        'RESP_ABDOMEN': ['ABDOMINAL', 'ABDOMEN', 'ABD', 'ABDO_EFFORT', 'ABD_EFFORT'],
-        'RESP_AIRFLOW': ['AIRFLOW', 'C-FLOW', 'CFLOW', 'FLOW_DR', 'NASAL PRESSURE', 'NPT', 'THERM', 'THERMISTOR', 'PTAF', 'FLOW']
-    }
-    comp_aliases = {
-        'F3': ['F3', 'EEG F3', 'F3-REF'], 'F4': ['F4', 'EEG F4', 'F4-REF'],
-        'C3': ['C3', 'EEG C3', 'C3-REF'], 'C4': ['C4', 'EEG C4', 'C4-REF'],
-        'O1': ['O1', 'EEG O1', 'O1-REF'], 'O2': ['O2', 'EEG O2', 'O2-REF'],
-        'M1': ['M1', 'A1', 'EEG M1', 'EEG A1', 'REF', 'M1-REF'],
-        'M2': ['M2', 'A2', 'EEG M2', 'EEG A2', 'REF', 'M2-REF']
-    }
     existing_chs = [ch.upper() for ch in raw.ch_names]
     data_list, found_names = [], []
-    for target, aliases in canonical_map.items():
+    for target, aliases in _CANONICAL_MAP.items():
         match = next((a for a in aliases if a in existing_chs), None)
         if match:
             data_list.append(raw.get_data(picks=raw.ch_names[existing_chs.index(match)]))
             found_names.append(target); continue
         if '-' in target:
             base_k, ref_k = target.split('-')
-            base_m = next((a for a in comp_aliases.get(base_k, []) if a in existing_chs), None)
-            ref_m = next((a for a in comp_aliases.get(ref_k, []) if a in existing_chs), None)
+            base_m = next((a for a in _COMP_ALIASES.get(base_k, []) if a in existing_chs), None)
+            ref_m = next((a for a in _COMP_ALIASES.get(ref_k, []) if a in existing_chs), None)
             if base_m and ref_m:
                 d_base = raw.get_data(picks=raw.ch_names[existing_chs.index(base_m)])
                 d_ref = raw.get_data(picks=raw.ch_names[existing_chs.index(ref_m)])
                 data_list.append(d_base - d_ref); found_names.append(target)
     if not data_list: return None, []
     return np.concatenate(data_list, axis=0), found_names
+
 
 def preprocess_edf(
     edf_path: str,
@@ -73,20 +106,36 @@ def preprocess_edf(
     n_samples == duration_hrs*3600*target_sfreq, or (None, []) if the file
     cannot be read or yields no usable channels. data.shape[0] == len(ch_names)
     always holds when data is not None.
+
+    Memory note: loads with preload=False, picks only needed channels, then
+    calls load_data() so MNE reads only ~10 channels from disk instead of all
+    ~30. Reduces peak worker RAM from ~800 MB to ~270 MB per EDF.
     """
     try:
-        raw = mne.io.read_raw_edf(edf_path, preload=True, verbose=False)
+        # Header-only load first; pick before loading data to limit RAM.
+        raw = mne.io.read_raw_edf(edf_path, preload=False, verbose=False)
+        needed_picks = _find_needed_picks(raw.ch_names)
+        if needed_picks:
+            raw.pick(needed_picks)
+        raw.load_data()
     except Exception:
         return None, []
+
     try:
+        orig_sfreq = raw.info['sfreq']
         data, ch_names = get_canonical_channels(raw)
         if data is None:
-            raw.resample(target_sfreq); data = raw.get_data()
+            raw.resample(target_sfreq)
+            data = raw.get_data()
             ch_names = [normalize_channel_name(ch) for ch in raw.ch_names]
         else:
-            info = mne.create_info(ch_names=ch_names, sfreq=raw.info['sfreq'], ch_types='eeg')
-            raw_std = mne.io.RawArray(data, info, verbose=False); raw_std.resample(target_sfreq)
+            info = mne.create_info(ch_names=ch_names, sfreq=orig_sfreq, ch_types='eeg')
+            raw_std = mne.io.RawArray(data, info, verbose=False)
+            raw_std.resample(target_sfreq)
             data = raw_std.get_data()
+            del raw_std
+        del raw  # release MNE object; keep only the numpy array
+
         for i, ch_name in enumerate(ch_names):
             if any(eeg in ch_name for eeg in ['F3', 'F4', 'C3', 'C4', 'O1', 'O2']): data[i] = apply_filters(data[i], target_sfreq, 'EEG')
             elif 'RESP' in ch_name: data[i] = apply_filters(data[i], target_sfreq, 'RESP')
@@ -98,6 +147,7 @@ def preprocess_edf(
         return data, ch_names
     except Exception:
         return None, []
+
 
 def process_site(site_path, cache_dir):
     os.makedirs(cache_dir, exist_ok=True)
@@ -113,9 +163,10 @@ def process_site(site_path, cache_dir):
             np.savez_compressed(cache_path, data=data, ch_names=ch_names)
         except Exception as e: print(f"Error processing {edf_file}: {e}")
 
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(); parser.add_argument("--data_dir", default="./data"); parser.add_argument("--cache_dir", default="./cache"); args = parser.parse_args()
-    
+
     # Discovery Logic
     found = False
     # Check 1: Direct physiological_data child
@@ -125,7 +176,7 @@ if __name__ == "__main__":
         for site in sorted(os.listdir(physio_path)):
             if os.path.isdir(os.path.join(physio_path, site)):
                 process_site(os.path.join(physio_path, site), os.path.join(args.cache_dir, site))
-    
+
     # Check 2: training_set/physiological_data child
     if not found:
         for sub in ['training_set', 'supplementary_set']:
@@ -135,7 +186,7 @@ if __name__ == "__main__":
                 for site in sorted(os.listdir(physio_path)):
                     if os.path.isdir(os.path.join(physio_path, site)):
                         process_site(os.path.join(physio_path, site), os.path.join(args.cache_dir, sub, site))
-    
+
     if not found:
         print(f"CRITICAL ERROR: No 'physiological_data' folder found in {args.data_dir}")
         print("Expected structure: <data_dir>/physiological_data or <data_dir>/training_set/physiological_data")
