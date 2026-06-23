@@ -39,6 +39,11 @@ def _find_needed_picks(ch_names_raw: list[str]) -> list[int]:
     Used with preload=False so MNE loads only required channels from disk,
     cutting per-worker RAM from ~30-channel EDF (~800 MB) to ~10 channels (~270 MB).
     Returns [] when no canonical channels are identifiable (caller loads all channels).
+
+    Invariant: if this returns non-empty, get_canonical_channels() on the picked raw
+    is guaranteed to return non-None data — so the fallback (raw.get_data() with all
+    channels) is only reachable when this returns [], meaning no picking was done.
+    Differential components are only added when BOTH halves are present.
     """
     ch_upper = [c.upper() for c in ch_names_raw]
     needed: set[int] = set()
@@ -48,14 +53,20 @@ def _find_needed_picks(ch_names_raw: list[str]) -> list[int]:
             needed.add(direct)
         elif '-' in target:
             base_k, ref_k = target.split('-')
-            for a in _COMP_ALIASES.get(base_k, []):
-                if a in ch_upper:
-                    needed.add(ch_upper.index(a))
-                    break
-            for a in _COMP_ALIASES.get(ref_k, []):
-                if a in ch_upper:
-                    needed.add(ch_upper.index(a))
-                    break
+            base_idx = next(
+                (ch_upper.index(a) for a in _COMP_ALIASES.get(base_k, []) if a in ch_upper),
+                None,
+            )
+            ref_idx = next(
+                (ch_upper.index(a) for a in _COMP_ALIASES.get(ref_k, []) if a in ch_upper),
+                None,
+            )
+            # Only add both if both halves exist — partial presence can't form the
+            # differential, so including just one half would waste the picked slot
+            # and risk confusing the fallback path.
+            if base_idx is not None and ref_idx is not None:
+                needed.add(base_idx)
+                needed.add(ref_idx)
     return sorted(needed)
 
 

@@ -72,14 +72,16 @@ class TestFindNeededPicks(unittest.TestCase):
         self.assertNotIn(5, picks)
 
     def test_differential_channel_both_halves_included(self):
-        # When only component channels exist (F3 and M2 separately),
-        # both should appear in needed picks.
+        # When component channels exist AND both halves of a pair are present,
+        # both indices appear in picks.
+        # F3+M2 → F3-M2 pair complete; C3+M2 → C3-M2 pair complete.
+        # M1 is NOT picked: no F4/C4/O2 present, so no complete pair uses M1.
         ch_names = ['F3', 'M2', 'C3', 'M1', 'NOISE']
         picks = _find_needed_picks(ch_names)
-        self.assertIn(0, picks)  # F3 needed as base for F3-M2
-        self.assertIn(1, picks)  # M2 needed as ref for F3-M2, C3-M2, O1-M2
-        self.assertIn(2, picks)  # C3 needed as base for C3-M2
-        self.assertIn(3, picks)  # M1 needed as ref for F4-M1, C4-M1, O2-M1
+        self.assertIn(0, picks)  # F3 — base of F3-M2
+        self.assertIn(1, picks)  # M2 — ref of F3-M2 and C3-M2
+        self.assertIn(2, picks)  # C3 — base of C3-M2
+        self.assertNotIn(3, picks)  # M1 — no complete pair (F4/C4/O2 absent)
 
     def test_no_canonical_channels_returns_empty(self):
         # Channels with no recognizable names → selective loading not applied.
@@ -98,6 +100,21 @@ class TestFindNeededPicks(unittest.TestCase):
         ch_names = ['F3-M2', 'C3-M2', 'SPO2', 'RESP_THORAX', 'RESP_AIRFLOW'] + filler
         picks = _find_needed_picks(ch_names)
         self.assertLess(len(picks), len(ch_names))
+
+    def test_partial_differential_pair_not_picked(self):
+        # Only one half of a differential pair present: do NOT pick it.
+        # If we picked F3 alone (no M2), get_canonical_channels would return None
+        # and the fallback raw.get_data() would see only [F3] instead of all channels.
+        ch_names = ['F3', 'NOISE_A', 'NOISE_B']  # F3 but no M2/A2/REF
+        picks = _find_needed_picks(ch_names)
+        self.assertEqual(picks, [], 'Partial differential component must not be picked')
+
+    def test_complete_differential_pair_both_picked(self):
+        # Both halves present: pick both (differential can be formed).
+        ch_names = ['F3', 'M2', 'NOISE']
+        picks = _find_needed_picks(ch_names)
+        self.assertIn(0, picks)  # F3
+        self.assertIn(1, picks)  # M2
 
 
 @unittest.skipUnless(_HAS_EDF, 'Sample EDF not present; set SLEEP_ML_SAMPLE_EDF to enable')
