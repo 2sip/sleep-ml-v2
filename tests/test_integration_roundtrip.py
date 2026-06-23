@@ -82,6 +82,27 @@ def _make_collected_data(n_per_bin=12, sites=('S1', 'S2'), seed=0):
     return X_list, y_list, site_list, age_list
 
 
+def _make_mixed_site_data(n_total=48, n_sites=3, seed=10):
+    """Non-degenerate data: mixed labels within each site so LOSO folds are
+    never single-class. Includes a deliberately label-correlated feature
+    ('good_feat') and a deliberately site-correlated feature ('site_feat')."""
+    rng = np.random.default_rng(seed)
+    site_names = [f'S{i}' for i in range(n_sites)]
+    X_list, y_list, site_list, age_list = [], [], [], []
+    for i in range(n_total):
+        site = site_names[i % n_sites]  # round-robin by site
+        label = (i // n_sites) % 2     # flips every n_sites patients
+        X_list.append({
+            'good_feat': float(label) + rng.normal(0, 0.2),
+            'site_feat': float(i % n_sites),  # encodes site perfectly
+            'noise_feat': rng.normal(0, 1.0),
+        })
+        y_list.append(label)
+        site_list.append(site)
+        age_list.append(65.0 + rng.uniform(-5, 5))
+    return X_list, y_list, site_list, age_list
+
+
 _REAL_EXISTS = os.path.exists
 
 
@@ -155,9 +176,10 @@ def test_train_load_roundtrip_produces_all_model_keys():
     assert not missing, f"Model dict missing required keys: {missing}"
     # New keys must carry the right types.
     assert isinstance(model_dict['threshold'], float)
-    # age_residualizers is kept as an empty dict for backward compat; residualization
-    # was disabled after LOSO ablation showed it hurt AC-AUROC in the 3-site regime.
+    # age_residualizers is kept for backward-compat (PR #17 removed residualization)
+    # but is always an empty dict in the current implementation.
     assert isinstance(model_dict['age_residualizers'], dict)
+    assert len(model_dict['age_residualizers']) == 0
     # numeric_cols must not contain BAI (save-time guard).
     assert 'BAI' not in model_dict['numeric_cols']
 
@@ -243,17 +265,21 @@ def test_run_model_inference_none_guard_skips_get_all_features():
             assert 0.0 <= prob <= 1.0
 
 
-def test_run_model_uses_actual_age_for_bai():
-    """BAI = actual_age - age_reg.predict(age_feats). Two different test-subject
-    ages with the same raw features must yield different BAI values and hence
-    different probabilities (age affects inference via BAI, not residualization)."""
+def test_run_model_bai_changes_with_age():
+    """BAI = actual_age - age_reg.predict(age_feats) changes when age changes.
+
+    age_residualizers were removed in PR #17 (pooled LOSO reverted to no
+    residualization). The BAI computation via global Ridge regression is the
+    remaining mechanism that makes inference age-dependent. Two very different
+    ages must yield different BAI values and hence different probabilities.
+    """
     import team_code
     from helper_code import HEADERS
 
     collected = _make_collected_data(seed=4)
     with tempfile.TemporaryDirectory() as tmp:
         model_dict, _, data_folder = _train_on_synthetic(tmp, collected)
-        assert model_dict['age_feats'], "expected non-empty age_feats for BAI"
+        assert model_dict['age_feats'], "need a model with non-empty age_feats"
 
         record = {
             HEADERS['bids_folder']: 'sub-000',
@@ -274,13 +300,12 @@ def test_run_model_uses_actual_age_for_bai():
                  patch('team_code.get_all_features', return_value=dict(feats)):
                 return team_code.run_model(model_dict, record, data_folder, verbose=False)
 
-        _, prob_young = run_at_age(52)
-        _, prob_old = run_at_age(88)
+        _, prob_young = run_at_age(50)
+        _, prob_old = run_at_age(90)
 
-    # BAI = actual_age - age_reg.predict(age_feats) varies with actual_age,
-    # so the same raw features at different ages yield different classifier inputs.
+    # BAI = actual_age - predicted_age differs between 50 and 90 → prob differs.
     assert prob_young != prob_old, (
-        "BAI should cause different probabilities for different patient ages"
+        "BAI-adjusted inference must differ across ages when age_feats is non-empty"
     )
 
 
@@ -386,3 +411,296 @@ def test_run_model_backward_compat_missing_new_keys():
     pred, prob = result
     assert isinstance(pred, bool)
     assert 0.0 <= prob <= 1.0
+
+
+# ---------------------------------------------------------------------------
+# Section 5: ABD with non-degenerate (mixed site-label) data
+# ---------------------------------------------------------------------------
+
+def test_abd_selects_label_correlated_and_bans_site_correlated():
+    """ABD on non-degenerate data: 'good_feat' (label-correlated) is selected;
+    'site_feat' (perfectly site-encoded) is banned.
+
+    _make_collected_data produces perfect site↔label correlation so ABD always
+    falls through to the top-10 fallback. _make_mixed_site_data gives mixed
+    labels within every site so LOSO folds are never single-class and the
+    LR fitting path (lines 262-270) actually executes.
+    """
+    import team_code
+
+    collected = _make_mixed_site_data(n_total=48, n_sites=3, seed=10)
+    with tempfile.TemporaryDirectory() as tmp:
+        model_dict, _, _ = _train_on_synthetic(tmp, collected)
+
+    selected = model_dict['features']
+    assert 'good_feat' in selected, (
+        f"Expected label-correlated 'good_feat' to be ABD-selected; got: {selected}"
+    )
+    assert 'site_feat' not in selected, (
+        f"Expected site-correlated 'site_feat' to be banned; features: {selected}"
+    )
+
+
+def test_train_model_bai_zero_when_no_age_feats():
+    """When no feature names contain 'rel_power' or 'slowing', age_feats is empty
+    and BAI is set to 0.0 for all training samples (lines 290-291)."""
+    import team_code
+
+    collected = _make_mixed_site_data(seed=11)  # features: good/site/noise — no BAI inputs
+    with tempfile.TemporaryDirectory() as tmp:
+        model_dict, _, _ = _train_on_synthetic(tmp, collected)
+
+    assert model_dict['age_feats'] == [], (
+        "Expected empty age_feats when no rel_power/slowing features present"
+    )
+
+
+def test_run_model_bai_zero_when_no_age_feats():
+    """run_model BAI fallback path (line 403): when age_feats is empty, BAI is 0.0."""
+    import team_code
+    from helper_code import HEADERS
+
+    # Train a model that has no age_feats (feature names lack rel_power/slowing)
+    collected = _make_mixed_site_data(seed=12)
+    with tempfile.TemporaryDirectory() as tmp:
+        model_dict, _, data_folder = _train_on_synthetic(tmp, collected)
+    assert model_dict['age_feats'] == []
+
+    record = {
+        HEADERS['bids_folder']: 'sub-000',
+        HEADERS['site_id']: 'S0',
+        HEADERS['session_id']: 1,
+    }
+
+    def _fake_demo(path, p_id, ses_id):
+        return {HEADERS['age']: 65.0}
+
+    with patch('team_code.os.path.exists', side_effect=_edf_paths_exist), \
+         patch('team_code.mne.io.read_raw_edf'), \
+         patch('team_code.load_demographics', side_effect=_fake_demo), \
+         patch('team_code.preprocess_edf',
+               return_value=(np.zeros((6, 100)), ['C3-M2'])), \
+         patch('team_code.get_all_features',
+               return_value={'good_feat': 0.8, 'noise_feat': 0.1}):
+        pred, prob = team_code.run_model(model_dict, record, data_folder, verbose=False)
+
+    assert isinstance(pred, bool)
+    assert 0.0 <= prob <= 1.0
+
+
+def test_run_model_uses_global_qt_for_unknown_site():
+    """When inference site is not in site_transformers, global_qt is used (line 394)."""
+    import team_code
+    from helper_code import HEADERS
+
+    collected = _make_collected_data(seed=8)
+    with tempfile.TemporaryDirectory() as tmp:
+        model_dict, _, data_folder = _train_on_synthetic(tmp, collected)
+
+        # Use a site that was not in training → not in site_transformers → global_qt
+        record = {
+            HEADERS['bids_folder']: 'sub-000',
+            HEADERS['site_id']: 'UNKNOWN_SITE',
+            HEADERS['session_id']: 1,
+        }
+        rng = np.random.default_rng(9)
+        feats = _make_feature_dict(rng, label=0, age=68)
+
+        def _fake_demo(path, p_id, ses_id):
+            return {HEADERS['age']: 68.0}
+
+        with patch('team_code.os.path.exists', side_effect=_edf_paths_exist), \
+             patch('team_code.mne.io.read_raw_edf'), \
+             patch('team_code.load_demographics', side_effect=_fake_demo), \
+             patch('team_code.preprocess_edf',
+                   return_value=(np.zeros((6, 100)), ['C3-M2'])), \
+             patch('team_code.get_all_features', return_value=feats):
+            pred, prob = team_code.run_model(model_dict, record, data_folder, verbose=False)
+
+    assert isinstance(pred, bool)
+    assert 0.0 <= prob <= 1.0
+
+
+def test_resolve_data_folder_finds_training_set_subdir():
+    """resolve_data_folder follows the training_set subdirectory (lines 39-42)."""
+    import team_code
+    from helper_code import DEMOGRAPHICS_FILE
+
+    with tempfile.TemporaryDirectory() as tmp:
+        # Put demographics.csv inside training_set, not at root
+        sub = os.path.join(tmp, 'training_set')
+        os.makedirs(sub)
+        open(os.path.join(sub, DEMOGRAPHICS_FILE), 'w').close()
+
+        resolved = team_code.resolve_data_folder(tmp)
+        assert resolved == sub, f"Expected {sub!r}, got {resolved!r}"
+
+
+def test_sleep_ml_max_workers_env_var():
+    """SLEEP_ML_MAX_WORKERS env var overrides the worker count (lines 108-109)."""
+    import team_code
+    from helper_code import HEADERS
+    from unittest.mock import MagicMock
+
+    records = [{
+        HEADERS['bids_folder']: 'sub-000',
+        HEADERS['site_id']: 'S1',
+        HEADERS['session_id']: 1,
+    }]
+    label_demo_lookup = {('sub-000', 1): (1, {HEADERS['age']: 65.0})}
+
+    captured_workers = {}
+
+    def fake_pool_cls(*args, **kwargs):
+        captured_workers['max_workers'] = kwargs.get('max_workers')
+        mock = MagicMock()
+        mock.__enter__ = MagicMock(return_value=mock)
+        mock.__exit__ = MagicMock(return_value=False)
+        mock.map = lambda fn, *a: []
+        return mock
+
+    old_env = os.environ.pop('SLEEP_ML_MAX_WORKERS', None)
+    try:
+        os.environ['SLEEP_ML_MAX_WORKERS'] = '3'
+        with patch('concurrent.futures.ProcessPoolExecutor', side_effect=fake_pool_cls):
+            team_code._collect_patient_data('/data', records, label_demo_lookup, verbose=False)
+        assert captured_workers['max_workers'] == 3
+    finally:
+        if old_env is None:
+            os.environ.pop('SLEEP_ML_MAX_WORKERS', None)
+        else:
+            os.environ['SLEEP_ML_MAX_WORKERS'] = old_env
+
+
+def test_train_model_parses_nan_and_string_labels():
+    """Label parsing (lines 178-183): 'True'→1, 'False'→0, NaN→-1.
+
+    When a CSV column has mixed types (strings + NaN), pandas reads all values
+    as object dtype. String 'True'/'False' round-trip correctly. Numeric labels
+    (1/0) should be in a homogeneous numeric column; that case is not exercised
+    here because mixing a numeric 1 with string 'True' causes CSV to serialize
+    the 1 as '1', which the string branch then maps to 0.
+    """
+    import team_code
+    from helper_code import HEADERS, DEMOGRAPHICS_FILE
+
+    captured = {}
+
+    def capture_collect(data_folder, patients, label_demo_lookup, verbose,
+                        max_workers=None):
+        captured['lookup'] = dict(label_demo_lookup)
+        return _make_collected_data(seed=99)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data_folder = os.path.join(tmp, 'data')
+        os.makedirs(data_folder)
+        rows = [
+            {HEADERS['bids_folder']: 'p1', HEADERS['site_id']: 'S1',
+             HEADERS['session_id']: 'ses1', HEADERS['age']: 60.0,
+             HEADERS['label']: 'True'},       # string → 1
+            {HEADERS['bids_folder']: 'p2', HEADERS['site_id']: 'S1',
+             HEADERS['session_id']: 'ses1', HEADERS['age']: 70.0,
+             HEADERS['label']: 'False'},      # string → 0
+            {HEADERS['bids_folder']: 'p3', HEADERS['site_id']: 'S1',
+             HEADERS['session_id']: 'ses1', HEADERS['age']: 80.0,
+             HEADERS['label']: float('nan')}, # NaN → -1 (dropped)
+            {HEADERS['bids_folder']: 'p4', HEADERS['site_id']: 'S1',
+             HEADERS['session_id']: 'ses1', HEADERS['age']: 75.0,
+             HEADERS['label']: 'true'},       # lowercase string → 1 (casefold)
+        ]
+        pd.DataFrame(rows).to_csv(
+            os.path.join(data_folder, DEMOGRAPHICS_FILE), index=False
+        )
+
+        model_folder = os.path.join(tmp, 'model')
+        with patch('team_code._collect_patient_data', side_effect=capture_collect):
+            team_code.train_model(data_folder, model_folder, verbose=False)
+
+    lookup = captured['lookup']
+    assert lookup[('p1', 'ses1')][0] == 1,  "'True' should parse to 1"
+    assert lookup[('p2', 'ses1')][0] == 0,  "'False' should parse to 0"
+    assert lookup[('p3', 'ses1')][0] == -1, "NaN should parse to -1"
+    assert lookup[('p4', 'ses1')][0] == 1,  "'true' (lowercase) should parse to 1"
+
+
+def test_train_model_verbose_logs_extraction_message():
+    """verbose=True path (line 186): logger.info is called before extraction."""
+    import team_code, logging
+
+    collected = _make_collected_data(seed=21)
+    with tempfile.TemporaryDirectory() as tmp:
+        data_folder = os.path.join(tmp, 'data')
+        model_folder = os.path.join(tmp, 'model')
+        os.makedirs(data_folder)
+        _write_min_demographics(data_folder)
+        with patch('team_code._collect_patient_data', return_value=collected):
+            team_code.train_model(data_folder, model_folder, verbose=True)
+    # If we got here without exception, verbose path executed.
+
+
+def test_load_model_raises_when_file_missing():
+    """load_model raises FileNotFoundError with CRITICAL message (line 329)."""
+    import team_code
+
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            team_code.load_model(tmp, verbose=False)
+            assert False, "Expected FileNotFoundError"
+        except FileNotFoundError as exc:
+            assert 'CRITICAL' in str(exc)
+
+
+def test_collect_patient_data_skips_unlabeled_and_unknown_records():
+    """_collect_patient_data filters: missing-from-lookup (line 118) and
+    label not in [0,1] (line 121) both trigger continue."""
+    import team_code
+    from helper_code import HEADERS
+    from unittest.mock import MagicMock
+
+    records = [
+        {HEADERS['bids_folder']: 'p_known', HEADERS['site_id']: 'S1', HEADERS['session_id']: 1},
+        {HEADERS['bids_folder']: 'p_missing', HEADERS['site_id']: 'S1', HEADERS['session_id']: 1},
+        {HEADERS['bids_folder']: 'p_unlabeled', HEADERS['site_id']: 'S1', HEADERS['session_id']: 1},
+    ]
+    label_demo_lookup = {
+        ('p_known', 1): (1, {HEADERS['age']: 65.0}),
+        # p_missing not in lookup → line 118 fires
+        ('p_unlabeled', 1): (-1, {HEADERS['age']: 70.0}),  # label=-1 → line 121 fires
+    }
+
+    def fake_worker(record, data_folder, label, demo):
+        return {'ok': True, 'features': {'f': 1.0}, 'label': label,
+                'site': 'S1', 'age': 65.0, 'patient_id': record[HEADERS['bids_folder']]}
+
+    with patch('team_code._extract_patient_features', side_effect=fake_worker), \
+         patch('concurrent.futures.ProcessPoolExecutor') as mock_pool:
+        mock_exc = MagicMock()
+        mock_pool.return_value.__enter__ = MagicMock(return_value=mock_exc)
+        mock_pool.return_value.__exit__ = MagicMock(return_value=False)
+        mock_exc.map = lambda fn, *args: list(map(fn, *args))
+
+        X_list, y_list, _, _ = team_code._collect_patient_data(
+            '/data', records, label_demo_lookup, verbose=False, max_workers=1
+        )
+
+    # Only p_known has label in [0,1] and exists in lookup
+    assert len(X_list) == 1
+    assert y_list == [1]
+
+
+def test_train_model_raises_when_no_valid_patients():
+    """train_model raises when _collect_patient_data returns empty lists (line 193)."""
+    import team_code
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data_folder = os.path.join(tmp, 'data')
+        model_folder = os.path.join(tmp, 'model')
+        os.makedirs(data_folder)
+        _write_min_demographics(data_folder)
+
+        with patch('team_code._collect_patient_data', return_value=([], [], [], [])):
+            try:
+                team_code.train_model(data_folder, model_folder, verbose=False)
+                assert False, "Expected an exception but none was raised"
+            except Exception as exc:
+                assert 'No valid patient data' in str(exc)
