@@ -12,6 +12,16 @@ from __future__ import annotations
 import concurrent.futures
 import logging
 import os
+
+# Cap BLAS/FFT threads so 4 workers on a 4-vCPU host don't spawn 16+ threads.
+# setdefault lets callers override via the environment if needed.
+# Must precede numpy/scipy/mne imports — BLAS thread count is read at import time.
+os.environ.setdefault('OMP_NUM_THREADS', '1')
+os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
+os.environ.setdefault('MKL_NUM_THREADS', '1')
+os.environ.setdefault('VECLIB_MAXIMUM_THREADS', '1')
+os.environ.setdefault('NUMEXPR_NUM_THREADS', '1')
+
 import joblib
 import mne
 import numpy as np
