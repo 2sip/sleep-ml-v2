@@ -60,6 +60,7 @@ def _extract_patient_features(record: dict, data_folder: str, label: int, demo: 
             a_raw = mne.io.read_raw_edf(a_file, preload=True, verbose=False)
             algo_data = {ch: a_raw.get_data(picks=ch)[0] for ch in a_raw.ch_names}
             algo_names = a_raw.ch_names
+            del a_raw  # free annotation EDF before loading physio EDF
 
         p_file = os.path.join(data_folder, PHYSIOLOGICAL_DATA_SUBFOLDER, s_id,
                               f"{p_id}_ses-{ses_id}.edf")
