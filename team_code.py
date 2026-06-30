@@ -40,6 +40,41 @@ from src.preprocess import apply_filters, get_canonical_channels, preprocess_edf
 
 logger = logging.getLogger(__name__)
 
+
+def _container_cpu_count() -> int:
+    """Return the number of CPUs actually allocated to this process/container.
+
+    os.cpu_count() reports host CPUs, not the container quota — on a 96-core
+    host with --cpus=4, os.cpu_count() returns 96 and we'd spawn 96 workers
+    (~32 GB peak RAM) instead of 4 (~1.4 GB).  Reading the cgroup CFS quota
+    gives the correct allocated count regardless of host size.
+    """
+    # cgroup v2: single file "quota period" or "max period"
+    try:
+        with open('/sys/fs/cgroup/cpu.max') as f:
+            quota, period = f.read().split()
+            if quota != 'max':
+                return max(1, round(int(quota) / int(period)))
+    except (FileNotFoundError, ValueError, OSError):
+        pass
+    # cgroup v1: two separate files
+    try:
+        with open('/sys/fs/cgroup/cpu/cpu.cfs_quota_us') as f:
+            quota = int(f.read())
+        with open('/sys/fs/cgroup/cpu/cpu.cfs_period_us') as f:
+            period = int(f.read())
+        if quota > 0:
+            return max(1, round(quota / period))
+    except (FileNotFoundError, ValueError, OSError):
+        pass
+    # CPU affinity mask (handles --cpuset-cpus; not set by --cpus)
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:
+        pass
+    return os.cpu_count() or 1
+
+
 # Age bins used for age-conditioned AUROC (primary PhysioNet 2026 metric).
 
 
@@ -118,7 +153,7 @@ def _collect_patient_data(
         if env_cap is not None:
             max_workers = int(env_cap)
         else:
-            max_workers = os.cpu_count() or 1
+            max_workers = _container_cpu_count()
 
     valid_records, valid_labels, valid_demos = [], [], []
     for record in patients:
