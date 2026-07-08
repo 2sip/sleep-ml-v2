@@ -103,8 +103,13 @@ def _extract_patient_features(record: dict, data_folder: str, label: int, demo: 
                               f"{p_id}_ses-{ses_id}_caisr_annotations.edf")
         if os.path.exists(a_file):
             a_raw = mne.io.read_raw_edf(a_file, preload=True, verbose=False)
-            algo_data = {ch: a_raw.get_data(picks=ch)[0] for ch in a_raw.ch_names}
-            algo_names = a_raw.ch_names
+            # Lowercase keys: MNE preserves EDF native case (often uppercase,
+            # e.g. STAGE_CAISR), but all feature functions check lowercase literals
+            # ('stage_caisr', 'arousal_caisr', ...). Mismatch silently drops all
+            # CAISR-derived features. The prior load_signal_data helper lowercased
+            # automatically; this makes the behaviour explicit.
+            algo_data = {ch.lower(): a_raw.get_data(picks=ch)[0] for ch in a_raw.ch_names}
+            algo_names = [ch.lower() for ch in a_raw.ch_names]
             del a_raw  # free annotation EDF before loading physio EDF
 
         p_file = os.path.join(data_folder, PHYSIOLOGICAL_DATA_SUBFOLDER, s_id,
@@ -408,8 +413,8 @@ def run_model(model_data, record, data_folder, verbose):
     )
     if os.path.exists(a_file):
         a_raw = mne.io.read_raw_edf(a_file, preload=True, verbose=False)
-        algo_data = {ch: a_raw.get_data(picks=ch)[0] for ch in a_raw.ch_names}
-        algo_names = a_raw.ch_names
+        algo_data = {ch.lower(): a_raw.get_data(picks=ch)[0] for ch in a_raw.ch_names}
+        algo_names = [ch.lower() for ch in a_raw.ch_names]
 
     p_file = os.path.join(
         data_folder, PHYSIOLOGICAL_DATA_SUBFOLDER, s_id,
