@@ -45,16 +45,20 @@ class TestContainerCpuCount(unittest.TestCase):
             self.assertEqual(_container_cpu_count(), 2)  # round(1.5) = 2
 
     def test_cgroupv2_max_falls_through(self):
-        """'max' quota means no limit — must fall through to next method."""
+        """'max' quota means no limit — must fall through to os.cpu_count().
+
+        sched_getaffinity is also suppressed: on Linux it exists and would
+        intercept the fallback before os.cpu_count() is reached.
+        """
         v2_open = mock_open(read_data='max 100000')
-        # Make cgroup v1 also unavailable so we reach the os.cpu_count() fallback.
         def side_effect(path, *a, **kw):
             if 'cpu.max' in path:
                 return v2_open()
             raise FileNotFoundError(path)
-        with patch('builtins.open', side_effect=side_effect):
-            with patch('os.cpu_count', return_value=8):
-                result = _container_cpu_count()
+        with patch('builtins.open', side_effect=side_effect), \
+             patch('os.sched_getaffinity', side_effect=AttributeError, create=True), \
+             patch('os.cpu_count', return_value=8):
+            result = _container_cpu_count()
         self.assertEqual(result, 8)
 
     def test_cgroupv2_minimum_one(self):
@@ -85,7 +89,11 @@ class TestContainerCpuCount(unittest.TestCase):
         self.assertEqual(result, 2)
 
     def test_cgroupv1_negative_quota_falls_through(self):
-        """-1 quota (unlimited) must fall through to os.cpu_count()."""
+        """-1 quota (unlimited) must fall through to os.cpu_count().
+
+        sched_getaffinity is also suppressed: on Linux it exists and would
+        intercept the fallback before os.cpu_count() is reached.
+        """
         def side_effect(path, *a, **kw):
             if 'cpu.max' in path:
                 raise FileNotFoundError(path)
@@ -95,9 +103,10 @@ class TestContainerCpuCount(unittest.TestCase):
                 return mock_open(read_data='100000')()
             raise FileNotFoundError(path)
 
-        with patch('builtins.open', side_effect=side_effect):
-            with patch('os.cpu_count', return_value=6):
-                result = _container_cpu_count()
+        with patch('builtins.open', side_effect=side_effect), \
+             patch('os.sched_getaffinity', side_effect=AttributeError, create=True), \
+             patch('os.cpu_count', return_value=6):
+            result = _container_cpu_count()
         self.assertEqual(result, 6)
 
     # ── sched_getaffinity fallback ────────────────────────────────────────────
