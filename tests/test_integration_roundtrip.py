@@ -704,3 +704,74 @@ def test_train_model_raises_when_no_valid_patients():
                 assert False, "Expected an exception but none was raised"
             except Exception as exc:
                 assert 'No valid patient data' in str(exc)
+
+
+def test_train_model_tolerates_inf_in_features():
+    """train_model must not crash when features contain inf or -inf.
+
+    QuantileTransformer raises ValueError on inf; the fix is
+    replace([np.inf, -np.inf], np.nan).fillna(0) before fit_transform.
+    """
+    import team_code
+
+    rng = np.random.default_rng(42)
+    collected = _make_collected_data(seed=5)
+    X_list, y_list, site_list, age_list = collected
+
+    # Inject inf and -inf into two different features across patients.
+    X_list[0]['C3-M2_alpha_rel_power'] = float('inf')
+    X_list[1]['C3-M2_slowing_ratio'] = float('-inf')
+    X_list[2]['SPO2_mean'] = float('inf')
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data_folder = os.path.join(tmp, 'data')
+        model_folder = os.path.join(tmp, 'model')
+        os.makedirs(data_folder)
+        _write_min_demographics(data_folder)
+
+        # Must not raise ValueError("Input X contains infinity ...")
+        with patch('team_code._collect_patient_data',
+                   return_value=(X_list, y_list, site_list, age_list)):
+            team_code.train_model(data_folder, model_folder, verbose=False)
+
+        model_dict = team_code.load_model(model_folder, verbose=False)
+        assert 'model' in model_dict
+
+
+def test_run_model_tolerates_inf_in_features():
+    """run_model must not crash when extracted features contain inf.
+
+    The inference path sanitises with replace([inf, -inf], nan).fillna(0)
+    before passing to the QuantileTransformer.
+    """
+    import team_code
+    from helper_code import HEADERS
+
+    collected = _make_collected_data(seed=6)
+    with tempfile.TemporaryDirectory() as tmp:
+        model_dict, model_folder, data_folder = _train_on_synthetic(tmp, collected)
+
+        record = {
+            HEADERS['bids_folder']: 'sub-000',
+            HEADERS['site_id']: 'S1',
+            HEADERS['session_id']: 1,
+        }
+        rng = np.random.default_rng(77)
+        feats = _make_feature_dict(rng, label=1, age=70)
+        # Poison two features with inf.
+        feats['C3-M2_alpha_rel_power'] = float('inf')
+        feats['SPO2_mean'] = float('-inf')
+
+        with patch('team_code.os.path.exists', side_effect=_edf_paths_exist), \
+             patch('team_code.mne.io.read_raw_edf'), \
+             patch('team_code.load_demographics',
+                   return_value={HEADERS['age']: 70.0}), \
+             patch('team_code.preprocess_edf',
+                   return_value=(np.zeros((1, 100)), ['F3-M2'])), \
+             patch('team_code.get_all_features', return_value=feats):
+            label, prob = team_code.run_model(
+                model_dict, record, data_folder, verbose=False
+            )
+
+        assert isinstance(label, (bool, np.bool_))
+        assert 0.0 <= prob <= 1.0

@@ -249,7 +249,7 @@ def train_model(data_folder, model_folder, verbose):
     # require NaN-free input. Fill NaN with 0 for these intermediate steps.
     # HistGradientBoostingClassifier handles NaN natively, but after QT
     # normalization the features are dense anyway.
-    numeric_df_filled = numeric_df.fillna(0)
+    numeric_df_filled = numeric_df.replace([np.inf, -np.inf], np.nan).fillna(0)
     X_norm = numeric_df_filled.copy()
 
     # Apply Global Normalization first to ensure no raw values remain
@@ -424,12 +424,10 @@ def run_model(model_data, record, data_folder, verbose):
         if physio_data is not None:
             feats = get_all_features(physio_data, physio_names, algo_data, algo_names, demo)
 
-    # fill_value=0 matches training (numeric_df_filled = numeric_df.fillna(0)).
-    # QuantileTransformer and Ridge do not accept NaN; using 0 for missing
-    # channels is consistent with how missing features are handled at train time.
+    # replace inf before fill: fillna(0) handles NaN but not ±inf.
     full_df = pd.DataFrame([feats]).reindex(
         columns=all_feature_names, fill_value=0
-    ).copy()
+    ).replace([np.inf, -np.inf], np.nan).fillna(0).copy()
     raw_numeric_cols = [c for c in numeric_cols if c != 'BAI']
     if s_id in site_transformers:
         full_df[raw_numeric_cols] = site_transformers[s_id].transform(
@@ -440,9 +438,9 @@ def run_model(model_data, record, data_folder, verbose):
 
     full_df = full_df.copy()
     if age_feats:
-        # nan_to_num guards against any residual NaN (e.g. partial channel
-        # coverage where only some BAI features are missing).
-        bai_inputs = np.nan_to_num(full_df[age_feats].to_numpy(), nan=0.0)
+        bai_inputs = np.nan_to_num(
+            full_df[age_feats].to_numpy(), nan=0.0, posinf=0.0, neginf=0.0
+        )
         full_df["BAI"] = actual_age - age_reg.predict(bai_inputs)
     else:
         full_df["BAI"] = 0.0
