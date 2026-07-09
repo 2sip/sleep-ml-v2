@@ -257,16 +257,10 @@ def train_model(data_folder, model_folder, verbose):
     numeric_df_filled = numeric_df.replace([np.inf, -np.inf], np.nan).fillna(0)
     X_norm = numeric_df_filled.copy()
 
-    # Apply Global Normalization first to ensure no raw values remain
-    global_qt = QuantileTransformer(
-        output_distribution='normal',
-        n_quantiles=min(len(df), 100),
-        random_state=42,
-    )
-    X_norm[:] = global_qt.fit_transform(numeric_df_filled)
-
-    # Apply Site-Specific Overwrite
+    # Build site-specific QTs first so we know which patients are "small-site"
+    # (i.e., will use the global QT at inference).
     site_transformers = {}
+    large_site_mask = pd.Series(False, index=numeric_df_filled.index)
     for s in sites.unique():
         mask = (sites == s)
         if mask.sum() >= 10:
@@ -275,8 +269,31 @@ def train_model(data_folder, model_folder, verbose):
                 n_quantiles=min(mask.sum(), 100),
                 random_state=42,
             )
-            X_norm.loc[mask] = qt.fit_transform(numeric_df_filled.loc[mask])
+            qt.fit(numeric_df_filled.loc[mask])
             site_transformers[s] = qt
+            large_site_mask |= mask
+
+    # Fit the global QT only on small-site patients — the same patients that
+    # will use it at inference.  Fitting on all patients would mix in large-site
+    # distributions that never reach the global QT at inference, creating a
+    # train/inference mismatch for small-site patients.
+    # Fall back to all patients only when every site qualifies for a site QT.
+    small_site_mask = ~large_site_mask
+    global_qt = QuantileTransformer(
+        output_distribution='normal',
+        n_quantiles=min(int(small_site_mask.sum()) or len(df), 100),
+        random_state=42,
+    )
+    fit_data = numeric_df_filled.loc[small_site_mask] if small_site_mask.any() \
+        else numeric_df_filled
+    global_qt.fit(fit_data)
+
+    # Apply transformers: global first (covers small-site patients and gives
+    # large-site patients a valid starting state), then overwrite large sites.
+    X_norm[:] = global_qt.transform(numeric_df_filled)
+    for s, qt in site_transformers.items():
+        mask = (sites == s)
+        X_norm.loc[mask] = qt.transform(numeric_df_filled.loc[mask])
 
     # 2. Brain-Age Index (BAI) — computed BEFORE ABD so it competes for
     # inclusion on equal footing with every other feature. BAI = actual_age
