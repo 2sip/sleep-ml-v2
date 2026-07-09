@@ -51,17 +51,26 @@ class TestLeakage(unittest.TestCase):
             )
 
     def test_extract_demographic_features_safe_fields_present(self):
-        """extract_demographic_features must include the intended safe predictors."""
+        """extract_demographic_features must include the intended safe predictors.
+
+        demo_age is intentionally excluded: raw chronological age as a direct
+        feature causes Simpson's Paradox when the age-CI gradient differs
+        between train and validation sites.  Age enters the model only via BAI
+        (brain-age index = actual_age - Ridge-predicted_age), which is computed
+        in team_code.py after feature extraction and is never stored here.
+        """
         from src.features import extract_demographic_features
 
         feats = extract_demographic_features(DEMO_WITH_LEAKY_COLS)
 
-        for key in ('demo_age', 'demo_bmi', 'demo_sex_male',
+        for key in ('demo_bmi', 'demo_sex_male',
                     'demo_race_white', 'demo_race_black', 'demo_race_asian',
                     'demo_ethnicity_hispanic'):
             self.assertIn(key, feats, f"Expected safe key '{key}' missing.")
 
-        self.assertAlmostEqual(feats['demo_age'], 65.0)
+        self.assertNotIn('demo_age', feats,
+                         "demo_age must not appear in demographic features — "
+                         "use BAI for age-conditioned signal.")
         self.assertAlmostEqual(feats['demo_bmi'], 28.0)
         self.assertEqual(feats['demo_sex_male'], 1.0)
         self.assertEqual(feats['demo_race_white'], 1.0)
