@@ -311,22 +311,37 @@ def extract_demographic_features(demographics):
   return feats
 
 
-def get_all_features(physio_data, physio_ch_names, caisr_data, caisr_ch_names, demographics):
-  """Master function that orchestrates all feature extraction modules."""
+def get_all_features(physio_data, physio_ch_names, caisr_data, caisr_ch_names,
+                     demographics, caisr_sfreq=2):
+  """Master function that orchestrates all feature extraction modules.
+
+  Args:
+    physio_data: EEG/physio signal array, always resampled to 100 Hz by
+      preprocess_edf before this call.
+    physio_ch_names: channel names for physio_data.
+    caisr_data: dict of CAISR annotation signals keyed by lowercase channel name.
+    caisr_ch_names: channel name list matching caisr_data.
+    demographics: demographics dict from helper_code.
+    caisr_sfreq: actual sample rate of the CAISR annotation EDF in Hz.
+      Defaults to 2 for backward compatibility but callers should pass
+      a_raw.info['sfreq'] so duration/index arithmetic is correct for EDFs
+      not sampled at exactly 2 Hz.
+  """
   features = {}
-  # Extract from raw signals
+  # Extract from raw signals (physio is always 100 Hz after preprocess_edf)
   features.update(extract_eeg_features(physio_data, 100, physio_ch_names))
   features.update(extract_spo2_features(physio_data, 100, physio_ch_names))
   features.update(extract_resp_features(physio_data, 100, physio_ch_names))
   features.update(extract_hrv_features(physio_data, 100, physio_ch_names))
   features.update(extract_sleep_dynamics(physio_data, 100, physio_ch_names))
 
-  # Extract from CAISR annotations
+  # Extract from CAISR annotations using the actual CAISR sample rate
   if caisr_data:
-    features.update(extract_sleep_architecture(caisr_data, 2))
+    features.update(extract_sleep_architecture(caisr_data, caisr_sfreq))
     features.update(extract_caisr_probs(caisr_data))
-    features.update(extract_caisr_events(caisr_data, 2))
-    features.update(extract_stage_specific_eeg(physio_data, 100, physio_ch_names, caisr_data, 2))
+    features.update(extract_caisr_events(caisr_data, caisr_sfreq))
+    features.update(extract_stage_specific_eeg(
+        physio_data, 100, physio_ch_names, caisr_data, caisr_sfreq))
 
   # Include only safe demographic features — never the raw dict.
   features.update(extract_demographic_features(demographics))
