@@ -278,10 +278,25 @@ def train_model(data_folder, model_folder, verbose):
             X_norm.loc[mask] = qt.fit_transform(numeric_df_filled.loc[mask])
             site_transformers[s] = qt
 
-    # 2. Adversarial Biomarker Discovery (ABD)
-    # LOSO ablation showed age residualization and age-stratified selection both
-    # hurt AC-AUROC in this 3-site dataset (insufficient within-bin power).
-    # Use standard pooled LOSO AUROC > 0.51 with chance-relative site ban.
+    # 2. Brain-Age Index (BAI) — computed BEFORE ABD so it competes for
+    # inclusion on equal footing with every other feature. BAI = actual_age
+    # minus Ridge-predicted age from EEG spectral markers. If BAI only
+    # captures absolute age (not CI-conditional brain-age deviation) the LOSO
+    # AUROC filter will reject it, preventing the age-confound Simpson's
+    # paradox that inverted raw AUROC in the prior submission.
+    age_feats = [c for c in numeric_cols if 'rel_power' in c or 'slowing' in c]
+    X_norm = X_norm.copy()
+    if age_feats:
+        global_age_reg = Ridge(alpha=10.0).fit(X_norm[age_feats].to_numpy(), ages)
+        X_norm["BAI"] = ages - global_age_reg.predict(X_norm[age_feats].to_numpy())
+    else:
+        global_age_reg = Ridge(alpha=10.0).fit(np.zeros((len(X_norm), 1)), ages)
+        X_norm["BAI"] = 0.0
+    numeric_cols = numeric_cols + ['BAI']
+
+    # 3. Adversarial Biomarker Discovery (ABD)
+    # BAI is now in the candidate pool — it must pass the same site-ban and
+    # LOSO AUROC > 0.51 filter as every other feature.
     age_residualizers = {}  # kept for backward-compat with run_model (.get default)
 
     logo = LeaveOneGroupOut()
@@ -325,27 +340,8 @@ def train_model(data_folder, model_folder, verbose):
             ranked = sorted(col_scores.items(), key=lambda kv: kv[1], reverse=True)
             robust_features = [c for c, _ in ranked[:10]]
 
-    # Task 4 / M2: explicit list copy to prevent aliasing — final_cols.append('BAI')
-    # must never mutate numeric_cols.
+    # BAI is included in final_cols only if it passed ABD above.
     final_cols = list(robust_features) if robust_features else list(numeric_cols)
-
-    # 4. Brain-Age Index (BAI) Implementation
-    age_feats = [c for c in final_cols if 'rel_power' in c or 'slowing' in c]
-    X_norm = X_norm.copy()
-    if age_feats:
-        # Convert to numpy to avoid sklearn feature-name validation across fit/predict calls.
-        global_age_reg = Ridge(alpha=10.0).fit(X_norm[age_feats].to_numpy(), ages)
-        X_norm["BAI"] = ages - global_age_reg.predict(X_norm[age_feats].to_numpy())
-    else:
-        global_age_reg = Ridge(alpha=10.0).fit(np.zeros((len(X_norm), 1)), ages)
-        X_norm["BAI"] = 0.0
-
-    # Task 5: BAI delta comment
-    # ABLATION NOTE: BAI was evaluated with and without inclusion (evaluate_loso.py
-    # --exclude_bai flag). Keep BAI if it improves age-conditioned AUROC; remove
-    # the append below if the ablation in Task 5 shows it hurts.
-    if 'BAI' not in final_cols:
-        final_cols.append('BAI')
 
     # 5. Final Training
     clf = HistGradientBoostingClassifier(random_state=42).fit(X_norm[final_cols], y)
