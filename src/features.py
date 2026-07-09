@@ -295,11 +295,9 @@ def extract_demographic_features(demographics):
   # Import here to keep src/features.py usable as a standalone module during
   # unit tests that mock helper_code, while still resolving correctly at
   # runtime when the challenge root is on sys.path.
-  from helper_code import load_age, load_bmi, load_sex, HEADERS
+  from helper_code import load_sex, HEADERS
 
   feats = {}
-  feats['demo_age']              = load_age(demographics)
-  feats['demo_bmi']              = load_bmi(demographics)
   feats['demo_sex_male']         = 1.0 if load_sex(demographics) == 'Male' else 0.0
 
   race = _get_standardized_race(demographics, HEADERS)

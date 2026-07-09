@@ -51,18 +51,32 @@ class TestLeakage(unittest.TestCase):
             )
 
     def test_extract_demographic_features_safe_fields_present(self):
-        """extract_demographic_features must include the intended safe predictors."""
+        """extract_demographic_features must include the intended safe predictors.
+
+        demo_age and demo_bmi are intentionally excluded: both are continuous
+        variables whose absolute values vary across sites (older/heavier cohorts
+        at some sites vs. others), creating Simpson's Paradox when the gradient
+        differs between train and validation sites.  Age enters the model only
+        via BAI (brain-age index = actual_age - Ridge-predicted_age).  BMI
+        signal is captured indirectly via respiratory and SpO2 features
+        (AHI, SpO2 dips) which are the physiological consequence of obesity.
+        Categorical demographics (sex, race, ethnicity) encode biological
+        differences rather than continuous site-varying gradients, so they
+        are retained.
+        """
         from src.features import extract_demographic_features
 
         feats = extract_demographic_features(DEMO_WITH_LEAKY_COLS)
 
-        for key in ('demo_age', 'demo_bmi', 'demo_sex_male',
+        for key in ('demo_sex_male',
                     'demo_race_white', 'demo_race_black', 'demo_race_asian',
                     'demo_ethnicity_hispanic'):
             self.assertIn(key, feats, f"Expected safe key '{key}' missing.")
 
-        self.assertAlmostEqual(feats['demo_age'], 65.0)
-        self.assertAlmostEqual(feats['demo_bmi'], 28.0)
+        for absent in ('demo_age', 'demo_bmi'):
+            self.assertNotIn(absent, feats,
+                             f"{absent} must not appear in demographic features "
+                             f"(continuous site-varying confounder).")
         self.assertEqual(feats['demo_sex_male'], 1.0)
         self.assertEqual(feats['demo_race_white'], 1.0)
         self.assertEqual(feats['demo_race_black'], 0.0)
