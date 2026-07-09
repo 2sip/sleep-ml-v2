@@ -98,7 +98,7 @@ def _extract_patient_features(record: dict, data_folder: str, label: int, demo: 
     s_id = record[HEADERS['site_id']]
     ses_id = record[HEADERS['session_id']]
     try:
-        algo_data, algo_names = None, []
+        algo_data, algo_names, caisr_sfreq = None, [], 2
         a_file = os.path.join(data_folder, ALGORITHMIC_ANNOTATIONS_SUBFOLDER, s_id,
                               f"{p_id}_ses-{ses_id}_caisr_annotations.edf")
         if os.path.exists(a_file):
@@ -110,6 +110,7 @@ def _extract_patient_features(record: dict, data_folder: str, label: int, demo: 
             # automatically; this makes the behaviour explicit.
             algo_data = {ch.lower(): a_raw.get_data(picks=ch)[0] for ch in a_raw.ch_names}
             algo_names = [ch.lower() for ch in a_raw.ch_names]
+            caisr_sfreq = int(a_raw.info['sfreq'])
             del a_raw  # free annotation EDF before loading physio EDF
 
         p_file = os.path.join(data_folder, PHYSIOLOGICAL_DATA_SUBFOLDER, s_id,
@@ -122,7 +123,10 @@ def _extract_patient_features(record: dict, data_folder: str, label: int, demo: 
         if physio_data is None:
             return {'ok': False, 'patient_id': p_id, 'error': 'preprocess_edf returned None'}
 
-        feats = get_all_features(physio_data, physio_names, algo_data, algo_names, demo)
+        feats = get_all_features(
+            physio_data, physio_names, algo_data, algo_names, demo,
+            caisr_sfreq=caisr_sfreq,
+        )
         current_age = load_age(demo)
         return {
             'ok': True,
@@ -419,7 +423,7 @@ def run_model(model_data, record, data_folder, verbose):
     )
     actual_age = load_age(demo)
 
-    algo_data, algo_names = None, []
+    algo_data, algo_names, caisr_sfreq = None, [], 2
     a_file = os.path.join(
         data_folder, ALGORITHMIC_ANNOTATIONS_SUBFOLDER, s_id,
         f"{p_id}_ses-{ses_id}_caisr_annotations.edf"
@@ -428,6 +432,7 @@ def run_model(model_data, record, data_folder, verbose):
         a_raw = mne.io.read_raw_edf(a_file, preload=True, verbose=False)
         algo_data = {ch.lower(): a_raw.get_data(picks=ch)[0] for ch in a_raw.ch_names}
         algo_names = [ch.lower() for ch in a_raw.ch_names]
+        caisr_sfreq = int(a_raw.info['sfreq'])
 
     p_file = os.path.join(
         data_folder, PHYSIOLOGICAL_DATA_SUBFOLDER, s_id,
@@ -440,7 +445,10 @@ def run_model(model_data, record, data_folder, verbose):
         # Do not call get_all_features with None — extract_stage_specific_eeg
         # would raise AttributeError on data.shape when CAISR is present.
         if physio_data is not None:
-            feats = get_all_features(physio_data, physio_names, algo_data, algo_names, demo)
+            feats = get_all_features(
+                physio_data, physio_names, algo_data, algo_names, demo,
+                caisr_sfreq=caisr_sfreq,
+            )
 
     # replace inf before fill: fillna(0) handles NaN but not ±inf.
     full_df = pd.DataFrame([feats]).reindex(

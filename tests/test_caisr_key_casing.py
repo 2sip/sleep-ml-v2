@@ -142,10 +142,11 @@ class TestExtractPatientFeaturesLowercasesCaisrKeys:
     get_all_features receives.
     """
 
-    def _make_mock_raw(self, ch_names):
+    def _make_mock_raw(self, ch_names, sfreq=2):
         """Return a mock MNE Raw with given channel names and zero data."""
         mock_raw = MagicMock()
         mock_raw.ch_names = ch_names
+        mock_raw.info = {'sfreq': sfreq}
         n = 7200  # 1 hour at 2 Hz
         mock_raw.get_data.side_effect = lambda picks: np.zeros((1, n))
         return mock_raw
@@ -159,9 +160,10 @@ class TestExtractPatientFeaturesLowercasesCaisrKeys:
                               'AROUSAL_CAISR_PROB', 'RESP_CAISR_PROB']
         captured = {}
 
-        def capture_get_all_features(physio_data, physio_names, algo_data, algo_names, demo):
+        def capture_get_all_features(physio_data, physio_names, algo_data, algo_names, demo, **kwargs):
             captured['algo_data_keys'] = list(algo_data.keys()) if algo_data else []
             captured['algo_names'] = list(algo_names) if algo_names else []
+            captured['caisr_sfreq'] = kwargs.get('caisr_sfreq')
             return {'dummy_feat': 1.0}
 
         record = {
@@ -200,7 +202,7 @@ class TestExtractPatientFeaturesLowercasesCaisrKeys:
         mixed_case_ch_names = ['Stage_Caisr', 'Arousal_Caisr', 'Resp_Caisr_Prob']
         captured = {}
 
-        def capture(physio_data, physio_names, algo_data, algo_names, demo):
+        def capture(physio_data, physio_names, algo_data, algo_names, demo, **kwargs):
             captured['keys'] = list(algo_data.keys()) if algo_data else []
             return {}
 
@@ -240,13 +242,13 @@ class TestRunModelLowercasesCaisrKeys:
 
         mock_raw = MagicMock()
         mock_raw.ch_names = uppercase_ch_names
+        mock_raw.info = {'sfreq': 2}
         mock_raw.get_data.side_effect = lambda picks: np.zeros((1, 7200))
 
-        def capture(physio_data, physio_names, algo_data, algo_names, demo):
+        def capture(physio_data, physio_names, algo_data, algo_names, demo, **kwargs):
             if algo_data:
                 captured['keys'] = list(algo_data.keys())
-            return {'C3-M2_alpha_rel_power': 0.3, 'C3-M2_slowing_ratio': 1.2,
-                    'demo_age': 65.0}
+            return {'C3-M2_alpha_rel_power': 0.3, 'C3-M2_slowing_ratio': 1.2}
 
         # Build a minimal but internally consistent model dict.
         from sklearn.preprocessing import QuantileTransformer
