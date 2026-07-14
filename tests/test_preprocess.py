@@ -83,8 +83,14 @@ class TestApplyFilters(unittest.TestCase):
         data = np.random.default_rng(2).standard_normal(10000)
         result = apply_filters(data, sfreq, 'RESP')
         self.assertEqual(len(result), len(data))
-        # RESP bandpass (0.05–0.35 Hz) must change the signal
+        # RESP bandpass (0.05–0.35 Hz) must change the signal.
         self.assertFalse(np.allclose(result, data))
+        # ...but "changed" is not enough: np.allclose() is False for an all-NaN
+        # array too, which is exactly how the RESP all-NaN bug (PR-8) survived
+        # this test. Output must be finite and bounded, not merely different.
+        # Full coverage of the fix lives in tests/test_resp_filter.py.
+        self.assertTrue(np.isfinite(result).all())
+        self.assertLessEqual(np.max(np.abs(result)), 5.0 * np.max(np.abs(data)))
 
     def test_apply_filters_unknown_returns_input_unchanged(self):
         sfreq = 100
