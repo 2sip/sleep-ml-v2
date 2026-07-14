@@ -78,6 +78,18 @@ def _container_cpu_count() -> int:
 # Age bins used for age-conditioned AUROC (primary PhysioNet 2026 metric).
 
 
+# Fallback probability returned when a record cannot be featurized at all.
+# Training-set base rate (498 / 6,600 positives) — a valid, in-range prediction
+# is worth more than a lost record: the organizers' run_model.py re-raises on any
+# exception unless --allow_failures is passed, which would kill the whole run.
+FALLBACK_PROBABILITY = 0.0755
+
+# CAISR sample rate assumed when no usable annotation EDF exists. Only used to
+# keep the get_all_features signature satisfied; CAISR features are not emitted
+# when algo_data is None.
+DEFAULT_CAISR_SFREQ = 2.0
+
+
 def resolve_data_folder(data_folder):
     if os.path.exists(os.path.join(data_folder, DEMOGRAPHICS_FILE)):
         return data_folder
@@ -86,6 +98,47 @@ def resolve_data_folder(data_folder):
         if os.path.exists(os.path.join(sub_path, DEMOGRAPHICS_FILE)):
             return sub_path
     return data_folder
+
+
+def _load_caisr_annotations(
+    data_folder: str, s_id: str, p_id: str, ses_id: str, verbose: bool = False,
+) -> tuple[dict | None, list, float]:
+    """Load the CAISR annotation EDF for one record.
+
+    Returns (algo_data, algo_names, caisr_sfreq). When the file is absent,
+    unreadable, or carries an unusable sample rate, returns (None, [], default)
+    so the caller degrades to physio-only features instead of failing.
+    """
+    a_file = os.path.join(data_folder, ALGORITHMIC_ANNOTATIONS_SUBFOLDER, s_id,
+                          f"{p_id}_ses-{ses_id}_caisr_annotations.edf")
+    if not os.path.exists(a_file):
+        return None, [], DEFAULT_CAISR_SFREQ
+
+    try:
+        a_raw = mne.io.read_raw_edf(a_file, preload=True, verbose=False)
+        # Lowercase keys: MNE preserves EDF native case (often uppercase,
+        # e.g. STAGE_CAISR), but all feature functions check lowercase literals
+        # ('stage_caisr', 'arousal_caisr', ...). Mismatch silently drops all
+        # CAISR-derived features.
+        algo_data = {ch.lower(): a_raw.get_data(picks=ch)[0] for ch in a_raw.ch_names}
+        algo_names = [ch.lower() for ch in a_raw.ch_names]
+        # float(), NOT int(): at test site I0007 one real CAISR file reports
+        # sfreq = 0.0333 Hz (one sample per 30-s epoch). int() truncates it to 0
+        # and features.extract_caisr_events then divides by (sfreq * 3600).
+        caisr_sfreq = float(a_raw.info['sfreq'])
+        del a_raw  # free the annotation EDF before the caller loads the physio EDF
+    except Exception as exc:
+        if verbose:
+            logger.warning("  [CAISR] %s: unreadable annotation EDF (%s)", p_id, exc)
+        return None, [], DEFAULT_CAISR_SFREQ
+
+    if not np.isfinite(caisr_sfreq) or caisr_sfreq <= 0:
+        if verbose:
+            logger.warning("  [CAISR] %s: unusable sfreq %r; using physio-only features",
+                           p_id, caisr_sfreq)
+        return None, [], DEFAULT_CAISR_SFREQ
+
+    return algo_data, algo_names, caisr_sfreq
 
 
 def _extract_patient_features(record: dict, data_folder: str, label: int, demo: dict) -> dict:
@@ -98,20 +151,9 @@ def _extract_patient_features(record: dict, data_folder: str, label: int, demo: 
     s_id = record[HEADERS['site_id']]
     ses_id = record[HEADERS['session_id']]
     try:
-        algo_data, algo_names, caisr_sfreq = None, [], 2
-        a_file = os.path.join(data_folder, ALGORITHMIC_ANNOTATIONS_SUBFOLDER, s_id,
-                              f"{p_id}_ses-{ses_id}_caisr_annotations.edf")
-        if os.path.exists(a_file):
-            a_raw = mne.io.read_raw_edf(a_file, preload=True, verbose=False)
-            # Lowercase keys: MNE preserves EDF native case (often uppercase,
-            # e.g. STAGE_CAISR), but all feature functions check lowercase literals
-            # ('stage_caisr', 'arousal_caisr', ...). Mismatch silently drops all
-            # CAISR-derived features. The prior load_signal_data helper lowercased
-            # automatically; this makes the behaviour explicit.
-            algo_data = {ch.lower(): a_raw.get_data(picks=ch)[0] for ch in a_raw.ch_names}
-            algo_names = [ch.lower() for ch in a_raw.ch_names]
-            caisr_sfreq = int(a_raw.info['sfreq'])
-            del a_raw  # free annotation EDF before loading physio EDF
+        algo_data, algo_names, caisr_sfreq = _load_caisr_annotations(
+            data_folder, s_id, p_id, ses_id
+        )
 
         p_file = os.path.join(data_folder, PHYSIOLOGICAL_DATA_SUBFOLDER, s_id,
                               f"{p_id}_ses-{ses_id}.edf")
@@ -402,6 +444,30 @@ def load_model(model_folder, verbose):
 
 
 def run_model(model_data, record, data_folder, verbose):
+    """Predict for one record. Never raises — see _run_model_impl for the logic.
+
+    The organizers' run_model.py:72-82 re-raises any exception unless it is run
+    with --allow_failures (default off), so a single malformed record would kill
+    the entire scoring run. Level 3 of the cascade returns the training base rate
+    instead. The returned (bool, float) pair satisfies the is_boolean/is_number
+    assertions at run_model.py:74-75.
+    """
+    try:
+        return _run_model_impl(model_data, record, data_folder, verbose)
+    except Exception as exc:
+        if verbose:
+            # Guarded: the fallback must not be able to raise on its own logging.
+            try:
+                p_id = record[HEADERS['bids_folder']]
+            except Exception:
+                p_id = '<unknown>'
+            logger.warning("  [FALLBACK] %s: prediction failed (%s: %s); "
+                           "returning base rate %.4f",
+                           p_id, type(exc).__name__, exc, FALLBACK_PROBABILITY)
+        return False, FALLBACK_PROBABILITY
+
+
+def _run_model_impl(model_data, record, data_folder, verbose):
     clf = model_data['model']
     age_reg = model_data['age_reg']
     age_feats = model_data['age_feats']
@@ -423,16 +489,9 @@ def run_model(model_data, record, data_folder, verbose):
     )
     actual_age = load_age(demo)
 
-    algo_data, algo_names, caisr_sfreq = None, [], 2
-    a_file = os.path.join(
-        data_folder, ALGORITHMIC_ANNOTATIONS_SUBFOLDER, s_id,
-        f"{p_id}_ses-{ses_id}_caisr_annotations.edf"
+    algo_data, algo_names, caisr_sfreq = _load_caisr_annotations(
+        data_folder, s_id, p_id, ses_id, verbose
     )
-    if os.path.exists(a_file):
-        a_raw = mne.io.read_raw_edf(a_file, preload=True, verbose=False)
-        algo_data = {ch.lower(): a_raw.get_data(picks=ch)[0] for ch in a_raw.ch_names}
-        algo_names = [ch.lower() for ch in a_raw.ch_names]
-        caisr_sfreq = int(a_raw.info['sfreq'])
 
     p_file = os.path.join(
         data_folder, PHYSIOLOGICAL_DATA_SUBFOLDER, s_id,
@@ -445,10 +504,25 @@ def run_model(model_data, record, data_folder, verbose):
         # Do not call get_all_features with None — extract_stage_specific_eeg
         # would raise AttributeError on data.shape when CAISR is present.
         if physio_data is not None:
-            feats = get_all_features(
-                physio_data, physio_names, algo_data, algo_names, demo,
-                caisr_sfreq=caisr_sfreq,
-            )
+            try:
+                feats = get_all_features(
+                    physio_data, physio_names, algo_data, algo_names, demo,
+                    caisr_sfreq=caisr_sfreq,
+                )
+            except Exception as exc:
+                # Level 2: a malformed CAISR file must not cost us the record.
+                # Retry physio-only; the CAISR-derived columns are then simply
+                # absent and are filled by the reindex below.
+                if algo_data is None:
+                    raise
+                if verbose:
+                    logger.warning("  [CAISR] %s: feature extraction failed (%s: %s); "
+                                   "retrying with physio-only features",
+                                   p_id, type(exc).__name__, exc)
+                feats = get_all_features(
+                    physio_data, physio_names, None, [], demo,
+                    caisr_sfreq=DEFAULT_CAISR_SFREQ,
+                )
 
     # replace inf before fill: fillna(0) handles NaN but not ±inf.
     full_df = pd.DataFrame([feats]).reindex(
