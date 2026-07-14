@@ -456,7 +456,11 @@ def run_model(model_data, record, data_folder, verbose):
         return _run_model_impl(model_data, record, data_folder, verbose)
     except Exception as exc:
         if verbose:
-            p_id = record.get(HEADERS['bids_folder'], '<unknown>')
+            # Guarded: the fallback must not be able to raise on its own logging.
+            try:
+                p_id = record[HEADERS['bids_folder']]
+            except Exception:
+                p_id = '<unknown>'
             logger.warning("  [FALLBACK] %s: prediction failed (%s: %s); "
                            "returning base rate %.4f",
                            p_id, type(exc).__name__, exc, FALLBACK_PROBABILITY)
