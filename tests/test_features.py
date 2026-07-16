@@ -132,7 +132,10 @@ class TestExtractRespFeatures(unittest.TestCase):
         features = extract_resp_features(data, 10, ['SPO2'])
         self.assertEqual(features, {})
 
-    def test_resp_thorax_produces_variance_and_rate(self):
+    def test_resp_thorax_produces_rate_features(self):
+        """PR-9 removed the amplitude {resp}_variance (belt-gain fingerprint).
+        The KEPT, amplitude-invariant respiratory RATE features are emitted and
+        track the injected breathing frequency."""
         sfreq = 10
         win_size = int(sfreq * 60)  # 600 samples
         n = win_size * 3 + 1  # ensure multiple windows
@@ -141,9 +144,10 @@ class TestExtractRespFeatures(unittest.TestCase):
         signal = np.sin(2 * np.pi * 0.2 * t)
         data = signal.reshape(1, -1)
         features = extract_resp_features(data, sfreq, ['RESP_THORAX'])
-        self.assertIn('RESP_THORAX_variance', features)
-        self.assertGreater(features['RESP_THORAX_variance'], 0.0)
+        # The banned absolute variance must NOT be emitted.
+        self.assertNotIn('RESP_THORAX_variance', features)
         self.assertIn('RESP_THORAX_rate_mean', features)
+        self.assertIn('RESP_THORAX_rate_std', features)
         self.assertIn('RESP_THORAX_rate_cv', features)
         # Dominant rate should be close to 0.2 Hz (injected frequency)
         self.assertAlmostEqual(features['RESP_THORAX_rate_mean'], 0.2, delta=0.05)
@@ -165,12 +169,17 @@ class TestExtractStageSpecificEeg(unittest.TestCase):
 
     def test_epoch_alignment_and_stage_codes(self):
         """PR-4a masks: each 0.0333 Hz stage label covers 3000 physio samples at
-        100 Hz, and N3 SWA is keyed to CODE 1 (not the transposed code 3).
+        100 Hz, and the N3 delta ratio is keyed to CODE 1 (not the transposed
+        code 3).
 
         A distinctive delta-band signal is injected ONLY into the code-1 (N3)
-        epochs.  If the mask is correct it surfaces as a large N3_SWA; if the
-        stage codes were transposed the same epochs (relabelled code 3) would
-        leave the N3 mask empty and drop the feature entirely.
+        epochs.  If the mask is correct it surfaces as a large N3_delta_rel; if
+        the stage codes were transposed the same epochs (relabelled code 3)
+        would leave the N3 mask empty and drop the feature entirely.
+
+        PR-9: the emitted feature is the within-stage RATIO C3-M2_N3_delta_rel
+        (delta power / N3 total analysed power), a fraction in [0, 1], not the
+        old absolute C3-M2_N3_SWA.
         """
         physio_sfreq, stage_sfreq = 100, 1.0 / 30.0
         samples_per_epoch = int(round(physio_sfreq / stage_sfreq))  # 3000
@@ -189,17 +198,38 @@ class TestExtractStageSpecificEeg(unittest.TestCase):
         correct = extract_stage_specific_eeg(
             data, physio_sfreq, ['C3-M2'], _native({'stage_caisr': (stages, stage_sfreq)})
         )
-        self.assertIn('C3-M2_N3_SWA', correct)
-        self.assertGreater(correct['C3-M2_N3_SWA'], 1e-3)
+        self.assertIn('C3-M2_N3_delta_rel', correct)
+        # A within-stage fraction in [0, 1]; with delta injected into N3 it is the
+        # dominant band, so the ratio is large (not merely > 1e-3).
+        self.assertGreaterEqual(correct['C3-M2_N3_delta_rel'], 0.0)
+        self.assertLessEqual(correct['C3-M2_N3_delta_rel'], 1.0)
+        self.assertGreater(correct['C3-M2_N3_delta_rel'], 0.5)
 
         # Relabel the SAME injected epochs as code 3 (N1). N3 mask (code 1) is now
-        # empty -> the N3_SWA feature disappears: proof the mask follows the code.
+        # empty -> the N3_delta_rel feature disappears: proof the mask follows the code.
         mislabelled = np.concatenate([np.full(4, _N1), np.full(4, _W)])
         transposed = extract_stage_specific_eeg(
             data, physio_sfreq, ['C3-M2'],
             _native({'stage_caisr': (mislabelled, stage_sfreq)})
         )
-        self.assertNotIn('C3-M2_N3_SWA', transposed)
+        self.assertNotIn('C3-M2_N3_delta_rel', transposed)
+
+    def test_zero_signal_skips_ratio_features_via_total_guard(self):
+        """PR-9 guards each within-stage ratio with `if total > 0`. A dead
+        (all-zero) EEG channel has zero analysed power in every stage, so N3/N2
+        totals are 0 and NO ratio feature is emitted -- no divide-by-zero, no
+        spurious 0/0 value. Exercises the false branch of both total guards."""
+        physio_sfreq, stage_sfreq = 100, 1.0 / 30.0
+        spe = int(round(physio_sfreq / stage_sfreq))  # 3000
+        # 4 N3 + 4 N2 epochs, each mask (12000) > physio*60 (6000) so the branch
+        # is REACHED; the zero signal then makes total == 0 and the guard skips.
+        stages = np.concatenate([np.full(4, _N3), np.full(4, _N2)])
+        data = np.zeros((1, len(stages) * spe))
+        feats = extract_stage_specific_eeg(
+            data, physio_sfreq, ['C3-M2'],
+            _native({'stage_caisr': (stages, stage_sfreq)}))
+        for absent in ('C3-M2_N3_delta_rel', 'C3-M2_N3_SO_rel', 'C3-M2_N2_sigma_rel'):
+            self.assertNotIn(absent, feats)
 
     def test_no_eeg_channels_returns_empty(self):
         # 'SPO2' contains 'O2' substring; use 'ECG' which has no EEG channel prefix.

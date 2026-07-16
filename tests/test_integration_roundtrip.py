@@ -47,7 +47,7 @@ _FEATURE_KEYS = [
     'C3-M2_alpha_rel_power',   # rel_power -> used by BAI age_feats
     'C3-M2_slowing_ratio',     # slowing  -> used by BAI age_feats
     'SPO2_T90',
-    'ECG_RMSSD_proxy',
+    'C3-M2_spectral_entropy',   # neutral kept feature (PR-9 removed ECG_RMSSD_proxy)
     'demo_age',
 ]
 
@@ -58,7 +58,7 @@ def _make_feature_dict(rng, label, age):
         'C3-M2_alpha_rel_power': 0.3 + 0.15 * label + rng.normal(0, 0.05),
         'C3-M2_slowing_ratio': 1.0 + 0.5 * label + rng.normal(0, 0.1),
         'SPO2_T90': 5.0 + 3.0 * label + rng.normal(0, 1.0),
-        'ECG_RMSSD_proxy': 0.2 + rng.normal(0, 0.05),
+        'C3-M2_spectral_entropy': 0.2 + rng.normal(0, 0.05),
         'demo_age': float(age),
     }
 

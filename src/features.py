@@ -143,8 +143,9 @@ def extract_resp_features(data, sfreq, ch_names):
     idx = next((i for i, ch in enumerate(ch_names) if ch == resp_ch), None)
     if idx is not None:
       signal = data[idx]
-      features[f'{resp_ch}_variance'] = np.var(signal)
-      
+      # No {resp_ch}_variance: raw-amplitude variance scales with belt gain /
+      # site instrumentation and is a site fingerprint, not a biomarker. The
+      # respiratory RATE below is amplitude-invariant and is kept.
       # Use 1-min sliding windows to track instantaneous rate
       win_size = int(sfreq * 60)
       rates = []
@@ -163,18 +164,17 @@ def extract_resp_features(data, sfreq, ch_names):
 def extract_hrv_features(data, sfreq, ch_names):
   """
   Extracts Heart Rate Variability (HRV) metrics.
-  
-  Biomarkers:
-  - RMSSD Proxy: Root mean square of successive differences (proxy for parasympathetic activity).
+
+  Intentionally emits nothing yet. The former ECG_RMSSD_proxy and ECG_variance
+  were computed on the RAW ECG waveform, not on R-peak-to-R-peak (RR) intervals:
+    - RMSSD on raw samples is sqrt(mean(sample_diffs**2)) — a high-frequency
+      amplitude statistic, not successive-RR-difference HRV. Meaningless as HRV.
+    - Both scaled with amplifier gain (absolute amplitude), so they were site
+      fingerprints, not biomarkers.
+  Real HRV requires R-peak detection -> RR intervals; that is added in PR-3
+  (real R-peak -> RR-interval HRV, or no HRV). Until then, emit no HRV feature.
   """
-  features = {}
-  ecg_indices = [i for i, ch in enumerate(ch_names) if any(e in ch for e in ['ECG', 'EKG'])]
-  if not ecg_indices: return features
-  signal = data[ecg_indices[0]]
-  diffs = np.diff(signal)
-  features['ECG_RMSSD_proxy'] = np.sqrt(np.mean(diffs**2))
-  features['ECG_variance'] = np.var(signal)
-  return features
+  return {}
 
 def extract_stage_specific_eeg(data, physio_sfreq, ch_names, caisr_data):
   """
@@ -208,17 +208,24 @@ def extract_stage_specific_eeg(data, physio_sfreq, ch_names, caisr_data):
     signal = data_trim[idx]
 
     # Deep Sleep (N3) Markers — CAISR code 1 is N3.
+    # Emit RELATIVE power (fraction of the stage's own analysed power), never
+    # absolute np.sum(psd): an absolute power sum scales with amplifier gain and
+    # is a per-site fingerprint. A within-stage ratio cancels that gain.
     n3_mask = (stages_up == _STAGE_CODE['N3'])
     if np.sum(n3_mask) > physio_sfreq * 60:
       f, psd = welch(signal[n3_mask], physio_sfreq, nperseg=int(physio_sfreq * 30))
-      features[f'{ch_name}_N3_SWA'] = np.sum(psd[(f >= 0.5) & (f <= 4)])
-      features[f'{ch_name}_N3_SO'] = np.sum(psd[(f >= 0.1) & (f <= 1.0)])
+      n3_total = np.sum(psd[(f >= 0.1) & (f <= 30)])
+      if n3_total > 0:
+        features[f'{ch_name}_N3_delta_rel'] = np.sum(psd[(f >= 0.5) & (f <= 4)]) / n3_total
+        features[f'{ch_name}_N3_SO_rel'] = np.sum(psd[(f >= 0.1) & (f <= 1.0)]) / n3_total
 
     # Spindle (N2) Markers — CAISR code 2 is N2.
     n2_mask = (stages_up == _STAGE_CODE['N2'])
     if np.sum(n2_mask) > physio_sfreq * 60:
       f, psd = welch(signal[n2_mask], physio_sfreq, nperseg=int(physio_sfreq * 30))
-      features[f'{ch_name}_N2_Spindle_Power'] = np.sum(psd[(f >= 12) & (f <= 15)])
+      n2_total = np.sum(psd[(f >= 0.5) & (f <= 30)])
+      if n2_total > 0:
+        features[f'{ch_name}_N2_sigma_rel'] = np.sum(psd[(f >= 12) & (f <= 15)]) / n2_total
 
     # Wakefulness Markers — CAISR code 5 is W.
     wake_mask = (stages_up == _STAGE_CODE['W'])

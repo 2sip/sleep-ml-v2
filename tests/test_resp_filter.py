@@ -210,17 +210,24 @@ class TestRespFilterRegression(unittest.TestCase):
 class TestRespFeaturesDownstream(unittest.TestCase):
     """The consequence: respiratory features consumed the NaN signal."""
 
-    def test_resp_variance_feature_is_finite_and_nonzero(self):
-        """Regression: `RESP_*_variance` was NaN for every record, every site.
+    def test_resp_rate_feature_is_finite(self):
+        """Regression for PR-8's RESP filter fix, re-expressed on a KEPT feature.
 
-        Scoped deliberately to `_variance`. The `_rate_*` features from
-        `extract_resp_features` are NOT valid discriminators here: they are
-        computed via `welch(window, sfreq)` with the default nperseg=256, whose
-        0.39 Hz bin width puts exactly one bin (0.390625 Hz) inside the function's
-        0.1-0.4 Hz search band. `np.argmax` over that single bin returns it
-        regardless of the data -- so `_rate_mean` is 0.390625 and `_rate_std` is
-        0.0 both before and after this fix. See `test_resp_rate_features_are_
-        degenerate` below; that is a separate source bug, tracked separately.
+        HISTORY: `RESP_*_variance` was NaN for every record because the RESP
+        filter emitted NaN. PR-9 then REMOVED `_variance` entirely (a raw-belt-gain
+        amplitude fingerprint; see tests/test_dimensional_admission.py). The
+        amplitude-invariant respiratory RATE features survive, and if the filter
+        were still emitting NaN, `welch` over the NaN window would propagate NaN
+        into `_rate_mean` -- so a finite `_rate_mean` still exercises the fix.
+
+        Scope note: finiteness is a WEAK NaN detector here (welch over an all-NaN
+        window can still yield a finite argmax frequency). The strong NaN guards
+        for PR-8 live in the filter-level tests
+        (`test_resp_output_is_all_finite/_bounded/_not_degenerate/_is_stable`).
+        The `_rate_*` values are additionally degenerate at SFREQ=100 (single
+        in-band welch bin); that separate source bug is pinned by
+        `test_resp_rate_features_are_degenerate_known_source_bug` below, so this
+        test asserts only finiteness and rate_mean > 0, not non-degeneracy.
         """
         n = _NAN_REGIME_SAMPLES
         raw = _breathing_signal(n, dc=10.0, noise=0.05, seed=4)
@@ -229,15 +236,17 @@ class TestRespFeaturesDownstream(unittest.TestCase):
         feats = extract_resp_features(
             np.vstack([filtered]), SFREQ, ['RESP_THORAX'])
 
-        self.assertIn('RESP_THORAX_variance', feats)
-        variance = feats['RESP_THORAX_variance']
-        self.assertTrue(np.isfinite(variance),
-                        'RESP_THORAX_variance is not finite')
-        self.assertGreater(variance, 0.0,
-                           'RESP_THORAX_variance is degenerate')
+        # The banned absolute variance must NOT be emitted (PR-9).
+        self.assertNotIn('RESP_THORAX_variance', feats)
+        self.assertIn('RESP_THORAX_rate_mean', feats)
+        for key in ('rate_mean', 'rate_std', 'rate_cv'):
+            self.assertTrue(np.isfinite(feats[f'RESP_THORAX_{key}']),
+                            f'RESP_THORAX_{key} is not finite')
+        self.assertGreater(feats['RESP_THORAX_rate_mean'], 0.0)
 
-    def test_all_resp_channels_produce_finite_variance(self):
-        """All three respiratory channels feed the same filter path."""
+    def test_all_resp_channels_produce_finite_rate(self):
+        """All three respiratory channels feed the same filter path; each yields
+        finite rate features and none carries the removed `_variance`."""
         n = _NAN_REGIME_SAMPLES
         ch_names = ['RESP_THORAX', 'RESP_ABDOMEN', 'RESP_AIRFLOW']
         rows = [
@@ -249,8 +258,9 @@ class TestRespFeaturesDownstream(unittest.TestCase):
         feats = extract_resp_features(np.vstack(rows), SFREQ, ch_names)
         for ch in ch_names:
             with self.subTest(channel=ch):
-                self.assertTrue(np.isfinite(feats[f'{ch}_variance']))
-                self.assertGreater(feats[f'{ch}_variance'], 0.0)
+                self.assertNotIn(f'{ch}_variance', feats)
+                self.assertTrue(np.isfinite(feats[f'{ch}_rate_mean']))
+                self.assertGreater(feats[f'{ch}_rate_mean'], 0.0)
 
     @unittest.expectedFailure
     def test_resp_rate_features_are_degenerate_known_source_bug(self):
