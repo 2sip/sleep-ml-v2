@@ -17,7 +17,6 @@ import glob
 import os
 import sys
 
-import mne
 import numpy as np
 import pandas as pd
 
@@ -27,6 +26,7 @@ import pandas as pd
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from features import get_all_features  # noqa: E402
+from annotations import read_caisr_annotations  # noqa: E402
 
 try:
     from helper_code import ALGORITHMIC_ANNOTATIONS_SUBFOLDER
@@ -35,19 +35,21 @@ except ImportError:
 
 
 def _load_caisr(data_dir, site, base_name):
-    """Load CAISR annotation EDF; return (channel_dict, ch_names) or ({}, [])."""
+    """Load CAISR annotation EDF at native per-channel rates.
+
+    Returns (channel_dict, ch_names). channel_dict maps each lowercase channel
+    label to a (data, sampling_frequency) tuple (native rate, no MNE resample);
+    returns ({}, []) when the file is missing, unreadable, or has no usable
+    channels.
+    """
     path = os.path.join(
         data_dir, ALGORITHMIC_ANNOTATIONS_SUBFOLDER, site,
         f'{base_name}_caisr_annotations.edf',
     )
-    if not os.path.exists(path):
+    caisr = read_caisr_annotations(path)
+    if not caisr:
         return {}, []
-    try:
-        raw = mne.io.read_raw_edf(path, preload=True, verbose=False)
-        return {ch: raw.get_data(picks=ch)[0] for ch in raw.ch_names}, raw.ch_names
-    except Exception as exc:
-        print(f'WARNING: could not load CAISR {path}: {exc}')
-        return {}, []
+    return caisr, list(caisr.keys())
 
 
 def main():

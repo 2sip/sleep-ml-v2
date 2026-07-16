@@ -210,7 +210,7 @@ def test_train_run_roundtrip_returns_valid_tuple():
             return {HEADERS['age']: 72.0}
 
         with patch('team_code.os.path.exists', side_effect=_edf_paths_exist), \
-             patch('team_code.mne.io.read_raw_edf'), \
+             patch('team_code.read_caisr_annotations', return_value=None), \
              patch('team_code.load_demographics', side_effect=_fake_demo), \
              patch('team_code.preprocess_edf',
                    return_value=(np.zeros((6, 100)), ['C3-M2'])), \
@@ -252,7 +252,7 @@ def test_run_model_inference_none_guard_skips_get_all_features():
             return {HEADERS['age']: 70.0}
 
         with patch('team_code.os.path.exists', side_effect=_edf_paths_exist), \
-             patch('team_code.mne.io.read_raw_edf'), \
+             patch('team_code.read_caisr_annotations', return_value=None), \
              patch('team_code.load_demographics', side_effect=_fake_demo), \
              patch('team_code.preprocess_edf', return_value=(None, [])), \
              patch('team_code.get_all_features') as mock_gaf:
@@ -293,7 +293,7 @@ def test_run_model_bai_changes_with_age():
             def _fake_demo(path, p_id, ses_id):
                 return {HEADERS['age']: float(age_value)}
             with patch('team_code.os.path.exists', side_effect=_edf_paths_exist), \
-                 patch('team_code.mne.io.read_raw_edf'), \
+                 patch('team_code.read_caisr_annotations', return_value=None), \
                  patch('team_code.load_demographics', side_effect=_fake_demo), \
                  patch('team_code.preprocess_edf',
                        return_value=(np.zeros((6, 100)), ['C3-M2'])), \
@@ -401,7 +401,7 @@ def test_run_model_backward_compat_missing_new_keys():
             return {HEADERS['age']: 68.0}
 
         with patch('team_code.os.path.exists', side_effect=_edf_paths_exist), \
-             patch('team_code.mne.io.read_raw_edf'), \
+             patch('team_code.read_caisr_annotations', return_value=None), \
              patch('team_code.load_demographics', side_effect=_fake_demo), \
              patch('team_code.preprocess_edf',
                    return_value=(np.zeros((6, 100)), ['C3-M2'])), \
@@ -476,7 +476,7 @@ def test_run_model_bai_zero_when_no_age_feats():
         return {HEADERS['age']: 65.0}
 
     with patch('team_code.os.path.exists', side_effect=_edf_paths_exist), \
-         patch('team_code.mne.io.read_raw_edf'), \
+         patch('team_code.read_caisr_annotations', return_value=None), \
          patch('team_code.load_demographics', side_effect=_fake_demo), \
          patch('team_code.preprocess_edf',
                return_value=(np.zeros((6, 100)), ['C3-M2'])), \
@@ -510,7 +510,7 @@ def test_run_model_uses_global_qt_for_unknown_site():
             return {HEADERS['age']: 68.0}
 
         with patch('team_code.os.path.exists', side_effect=_edf_paths_exist), \
-             patch('team_code.mne.io.read_raw_edf'), \
+             patch('team_code.read_caisr_annotations', return_value=None), \
              patch('team_code.load_demographics', side_effect=_fake_demo), \
              patch('team_code.preprocess_edf',
                    return_value=(np.zeros((6, 100)), ['C3-M2'])), \
@@ -763,7 +763,7 @@ def test_run_model_tolerates_inf_in_features():
         feats['SPO2_mean'] = float('-inf')
 
         with patch('team_code.os.path.exists', side_effect=_edf_paths_exist), \
-             patch('team_code.mne.io.read_raw_edf'), \
+             patch('team_code.read_caisr_annotations', return_value=None), \
              patch('team_code.load_demographics',
                    return_value={HEADERS['age']: 70.0}), \
              patch('team_code.preprocess_edf',

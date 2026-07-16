@@ -13,6 +13,16 @@ import pandas as pd
 from scipy.signal import welch
 from scipy.stats import entropy
 
+# CAISR stage-code semantics (verified against CAISR's own probability-channel
+# argmax at all five sites, incl. the test site). The true map is
+#   1 = N3, 2 = N2, 3 = N1, 4 = REM, 5 = W.
+# The unscored sentinel is 9 at the training sites and 0 at I0007, so it is not
+# hardcoded: any code outside {1,2,3,4,5} (including 0 and 9) is treated as
+# unscored. All denominators are taken over SCORED epochs, never total epochs.
+_STAGE_SCORED = frozenset({1, 2, 3, 4, 5})
+_STAGE_SLEEP = frozenset({1, 2, 3, 4})
+_STAGE_CODE = {'W': 5, 'N1': 3, 'N2': 2, 'N3': 1, 'REM': 4}
+
 # Survival variables and identifiers that must never enter the feature vector.
 # These columns are present in the raw demographics dict but encode the label
 # directly (Time_to_Event) or carry patient/site identity (BidsFolder, SiteID).
@@ -166,45 +176,52 @@ def extract_hrv_features(data, sfreq, ch_names):
   features['ECG_variance'] = np.var(signal)
   return features
 
-def extract_stage_specific_eeg(data, physio_sfreq, ch_names, caisr_data, caisr_sfreq):
+def extract_stage_specific_eeg(data, physio_sfreq, ch_names, caisr_data):
   """
   Extracts stage-conditional EEG biomarkers.
-  
+
   Biomarkers:
   - N3 SWA: Slow Wave Activity specifically during deep sleep.
   - N2 Spindle Power: Sigma power (12-15Hz) specifically during N2 sleep.
   - Wake Slowing: EEG slowing markers calculated only during periods of wakefulness.
+
+  The stage series is stored at ~0.0333 Hz (one label per 30-s epoch). Each
+  label is expanded to cover its full 30-s window at the physio rate
+  (physio_sfreq / stage_sfreq samples per epoch) so masks select exactly the
+  samples belonging to each stage, using the correct CAISR stage codes.
   """
   features = {}
   if 'stage_caisr' not in caisr_data: return features
-  stages = caisr_data['stage_caisr']
-  # Synchronize annotation sampling rate (2Hz) with signal rate (100Hz)
-  ratio = int(physio_sfreq / caisr_sfreq)
-  stages_up = np.repeat(stages, ratio)
+  stages, stage_sfreq = caisr_data['stage_caisr']
+  # Expand each 30-s epoch label to the physio sampling rate. samples_per_epoch
+  # = physio_sfreq / stage_sfreq (e.g. 100 / 0.0333 = 3000 samples per epoch).
+  samples_per_epoch = int(round(physio_sfreq / stage_sfreq))
+  if samples_per_epoch <= 0: return features
+  stages_up = np.repeat(stages, samples_per_epoch)
   min_len = min(len(stages_up), data.shape[1])
   stages_up = stages_up[:min_len]
   data_trim = data[:, :min_len]
-  
+
   eeg_indices = [i for i, ch in enumerate(ch_names) if any(e in ch for e in ['F3', 'F4', 'C3', 'C4', 'O1', 'O2'])]
   for idx in eeg_indices:
     ch_name = ch_names[idx]
     signal = data_trim[idx]
-    
-    # Deep Sleep (N3) Markers
-    n3_mask = (stages_up == 3)
+
+    # Deep Sleep (N3) Markers — CAISR code 1 is N3.
+    n3_mask = (stages_up == _STAGE_CODE['N3'])
     if np.sum(n3_mask) > physio_sfreq * 60:
       f, psd = welch(signal[n3_mask], physio_sfreq, nperseg=int(physio_sfreq * 30))
       features[f'{ch_name}_N3_SWA'] = np.sum(psd[(f >= 0.5) & (f <= 4)])
       features[f'{ch_name}_N3_SO'] = np.sum(psd[(f >= 0.1) & (f <= 1.0)])
-      
-    # Spindle (N2) Markers
-    n2_mask = (stages_up == 2)
+
+    # Spindle (N2) Markers — CAISR code 2 is N2.
+    n2_mask = (stages_up == _STAGE_CODE['N2'])
     if np.sum(n2_mask) > physio_sfreq * 60:
       f, psd = welch(signal[n2_mask], physio_sfreq, nperseg=int(physio_sfreq * 30))
       features[f'{ch_name}_N2_Spindle_Power'] = np.sum(psd[(f >= 12) & (f <= 15)])
-      
-    # Wakefulness Markers
-    wake_mask = (stages_up == 0)
+
+    # Wakefulness Markers — CAISR code 5 is W.
+    wake_mask = (stages_up == _STAGE_CODE['W'])
     if np.sum(wake_mask) > physio_sfreq * 60:
       f, psd = welch(signal[wake_mask], physio_sfreq, nperseg=int(physio_sfreq * 30))
       dt = np.sum(psd[(f >= 0.5) & (f <= 8)])
@@ -212,42 +229,70 @@ def extract_stage_specific_eeg(data, physio_sfreq, ch_names, caisr_data, caisr_s
       features[f'{ch_name}_Wake_slowing_ratio'] = dt / ab if ab > 0 else 0
   return features
 
-def extract_sleep_architecture(caisr_data, sfreq):
-  """Extracts standard sleep macrostructure (Architecture) metrics."""
+def extract_sleep_architecture(caisr_data):
+  """Extracts standard sleep macrostructure (Architecture) metrics.
+
+  Stages are one label per 30-s epoch. Sleep-time and stage percentages are
+  computed over SCORED epochs only (codes 1-5); unscored sentinels (0 or 9)
+  are excluded from the denominator so they neither inflate TST nor dilute the
+  stage fractions. pct_{W,N1,N2,N3,REM} therefore sum to 1 over scored epochs.
+  """
   features = {}
   if 'stage_caisr' not in caisr_data: return features
-  stages = caisr_data['stage_caisr']
-  total_epochs = len(stages)
-  if total_epochs == 0: return features
-  tst_seconds = np.sum(stages > 0) / sfreq
-  features['TST_hours'] = tst_seconds / 3600
-  features['Sleep_Efficiency'] = np.sum(stages > 0) / total_epochs
-  # Percentage of time in each stage (W, N1, N2, N3, REM)
-  for s_val, s_name in enumerate(['W', 'N1', 'N2', 'N3', 'REM']):
-    features[f'pct_{s_name}'] = np.sum(stages == s_val) / total_epochs
+  stages, _ = caisr_data['stage_caisr']
+  if len(stages) == 0: return features
+
+  stages_int = np.rint(stages).astype(int)
+  scored_mask = np.isin(stages_int, list(_STAGE_SCORED))
+  n_scored = int(scored_mask.sum())
+  if n_scored == 0: return features
+
+  n_sleep = int(np.isin(stages_int, list(_STAGE_SLEEP)).sum())
+  # TST = scored-sleep epochs x 30 s (each epoch is a fixed 30-s window).
+  features['TST_hours'] = n_sleep * 30.0 / 3600.0
+  features['Sleep_Efficiency'] = n_sleep / n_scored
+  # Percentage of time in each stage over scored epochs (sums to 1 over scored).
+  for s_name, code in _STAGE_CODE.items():
+    features[f'pct_{s_name}'] = int((stages_int == code).sum()) / n_scored
   return features
 
 def extract_caisr_probs(caisr_data):
-  """Extracts probability statistics from the CAISR algorithm's internal model."""
+  """Extracts probability statistics from the CAISR algorithm's internal model.
+
+  The caisr_prob_* channels carry an out-of-range sentinel (9.0 at four sites,
+  0.0 at I0007) on unscored epochs. Clip to [0, 1] before computing mean/std so
+  the sentinel does not poison the statistics.
+  """
   features = {}
   prob_cols = [c for c in caisr_data.keys() if 'caisr_prob' in c]
   for col in prob_cols:
-    features[f'mean_{col}'] = np.mean(caisr_data[col])
-    features[f'std_{col}'] = np.std(caisr_data[col])
+    values, _ = caisr_data[col]
+    clipped = np.clip(values, 0.0, 1.0)
+    features[f'mean_{col}'] = np.mean(clipped)
+    features[f'std_{col}'] = np.std(clipped)
   return features
 
-def extract_caisr_events(caisr_data, sfreq):
-  """Extracts index rates for discrete sleep events (Arousals, Apnea, Movements)."""
+def extract_caisr_events(caisr_data):
+  """Extracts index rates for discrete sleep events (Arousals, Apnea, Movements).
+
+  Each event channel is stored at its own native rate (arousal 2 Hz, resp/limb
+  1 Hz), so the recording duration is computed per channel from that channel's
+  own length and sampling frequency — there is no single shared sfreq. Each
+  index is emitted only if its source channel is present.
+  """
   features = {}
   if not caisr_data: return features
-  duration_hrs = len(next(iter(caisr_data.values()))) / (sfreq * 3600)
-  if duration_hrs == 0: return features
-  
+
   event_keys = {'arousal_caisr': 'Arousal_Index', 'resp_caisr': 'AHI', 'limb_caisr': 'PLM_Index'}
   for key, feat_name in event_keys.items():
-    if key in caisr_data:
-      events = np.diff((caisr_data[key] > 0).astype(int)) > 0
-      features[feat_name] = np.sum(events) / duration_hrs
+    if key not in caisr_data:
+      continue
+    values, ch_sfreq = caisr_data[key]
+    duration_hrs = len(values) / (ch_sfreq * 3600.0)
+    if duration_hrs == 0:
+      continue
+    events = np.diff((values > 0).astype(int)) > 0
+    features[feat_name] = np.sum(events) / duration_hrs
   return features
 
 def _get_standardized_race(data, headers):
@@ -312,20 +357,20 @@ def extract_demographic_features(demographics):
 
 
 def get_all_features(physio_data, physio_ch_names, caisr_data, caisr_ch_names,
-                     demographics, caisr_sfreq=2):
+                     demographics):
   """Master function that orchestrates all feature extraction modules.
 
   Args:
     physio_data: EEG/physio signal array, always resampled to 100 Hz by
       preprocess_edf before this call.
     physio_ch_names: channel names for physio_data.
-    caisr_data: dict of CAISR annotation signals keyed by lowercase channel name.
-    caisr_ch_names: channel name list matching caisr_data.
+    caisr_data: native-rate CAISR annotations — a dict keyed by lowercase
+      channel name mapping to a ``(data, sampling_frequency)`` tuple (see
+      src.annotations.read_caisr_annotations), or None/empty when no usable
+      annotation EDF exists. Each channel carries its own sample rate; there is
+      no single scalar CAISR sfreq.
+    caisr_ch_names: channel name list (kept for backward-compatible call sites).
     demographics: demographics dict from helper_code.
-    caisr_sfreq: actual sample rate of the CAISR annotation EDF in Hz.
-      Defaults to 2 for backward compatibility but callers should pass
-      a_raw.info['sfreq'] so duration/index arithmetic is correct for EDFs
-      not sampled at exactly 2 Hz.
   """
   features = {}
   # Extract from raw signals (physio is always 100 Hz after preprocess_edf)
@@ -335,13 +380,13 @@ def get_all_features(physio_data, physio_ch_names, caisr_data, caisr_ch_names,
   features.update(extract_hrv_features(physio_data, 100, physio_ch_names))
   features.update(extract_sleep_dynamics(physio_data, 100, physio_ch_names))
 
-  # Extract from CAISR annotations using the actual CAISR sample rate
+  # Extract from CAISR annotations at each channel's own native rate.
   if caisr_data:
-    features.update(extract_sleep_architecture(caisr_data, caisr_sfreq))
+    features.update(extract_sleep_architecture(caisr_data))
     features.update(extract_caisr_probs(caisr_data))
-    features.update(extract_caisr_events(caisr_data, caisr_sfreq))
+    features.update(extract_caisr_events(caisr_data))
     features.update(extract_stage_specific_eeg(
-        physio_data, 100, physio_ch_names, caisr_data, caisr_sfreq))
+        physio_data, 100, physio_ch_names, caisr_data))
 
   # Include only safe demographic features — never the raw dict.
   features.update(extract_demographic_features(demographics))

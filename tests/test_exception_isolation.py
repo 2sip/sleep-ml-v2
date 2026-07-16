@@ -74,17 +74,21 @@ from src.features import get_all_features
 
 FIXTURE_DIR = Path(__file__).parent / 'fixtures' / 'caisr'
 
-# (filename, true sfreq in Hz, n_channels).  The first entry is the file that
-# crashes master.
+# (filename, n_channels).  The first entry is the file that crashes master:
+# its stage/prob channels are 0.0333 Hz, so master's int(file_sfreq) == 0 and
+# extract_caisr_events divides by zero.  PR-4a reads each channel at its native
+# rate, so there is no single scalar to truncate — the crash is gone by design.
 REAL_CAISR_FIXTURES = [
-    ('I0007_6ch_0.033Hz.edf', 1.0 / 30.0, 6),
-    ('I0007_7ch_1Hz.edf', 1.0, 7),
-    ('I0007_10ch_2Hz.edf', 2.0, 10),
-    ('S0001_11ch_2Hz.edf', 2.0, 11),
+    ('I0007_6ch_0.033Hz.edf', 6),
+    ('I0007_7ch_1Hz.edf', 7),
+    ('I0007_10ch_2Hz.edf', 10),
+    ('S0001_11ch_2Hz.edf', 11),
 ]
 
 CRASHING_FIXTURE = REAL_CAISR_FIXTURES[0][0]
-CRASHING_SFREQ = REAL_CAISR_FIXTURES[0][1]
+# The stage/probability channels' native rate; int() of it truncates to zero,
+# which is exactly why master's file-level scalar was fatal here.
+STAGE_SFREQ = 1.0 / 30.0
 
 P_ID = 'sub-I0007007'
 S_ID = 'I0007'
@@ -203,96 +207,86 @@ def stub_preprocess_fixture():
 
 
 def _load_fixture_caisr(filename):
-    """Load a real fixture the way team_code does: lowercase keys, float sfreq."""
-    import mne
-    raw = mne.io.read_raw_edf(str(FIXTURE_DIR / filename), preload=True, verbose=False)
-    algo_data = {ch.lower(): raw.get_data(picks=ch)[0] for ch in raw.ch_names}
-    return algo_data, list(algo_data), float(raw.info['sfreq'])
+    """Load a real fixture the way team_code now does: native-rate reader.
+
+    Returns (algo_data, algo_names) where algo_data maps lowercase labels to
+    (array, sfreq) tuples — the PR-4a contract that replaced the MNE loop.
+    """
+    from src.annotations import read_caisr_annotations
+    algo_data = read_caisr_annotations(str(FIXTURE_DIR / filename))
+    return algo_data, list(algo_data)
 
 
 # ===========================================================================
 # 0. Fixture sanity — these EDFs are the evidence the rest of the file rests on
 # ===========================================================================
 
-@pytest.mark.parametrize('filename,expected_sfreq,n_ch', REAL_CAISR_FIXTURES)
-def test_real_fixtures_have_expected_sfreq_and_shape(filename, expected_sfreq, n_ch):
-    """The committed CAISR EDFs are real and carry the sample rates we claim."""
-    algo_data, algo_names, sfreq = _load_fixture_caisr(filename)
+@pytest.mark.parametrize('filename,n_ch', REAL_CAISR_FIXTURES)
+def test_real_fixtures_have_expected_shape(filename, n_ch):
+    """The committed CAISR EDFs are real; the stage channel keeps its native
+    0.0333 Hz rate under the reader (not resampled to the file max)."""
+    algo_data, algo_names = _load_fixture_caisr(filename)
     assert len(algo_names) == n_ch
-    assert sfreq == pytest.approx(expected_sfreq, rel=1e-3)
     assert all(name == name.lower() for name in algo_names)
     assert 'stage_caisr' in algo_data
+    _, stage_sfreq = algo_data['stage_caisr']
+    assert stage_sfreq == pytest.approx(STAGE_SFREQ, rel=1e-3)
 
 
 # ===========================================================================
-# 1. REGRESSION: sfreq must be float, not int-truncated to zero
+# 1. REGRESSION: the 0.0333 Hz record no longer crashes (was §10c ZeroDivision)
 # ===========================================================================
 
-class TestSfreqTruncationRegression:
-    """GROUND_TRUTH §10c: int(0.0333) == 0 → ZeroDivisionError on a real record."""
+class TestNativeRateSurvivesCrashingFixture:
+    """GROUND_TRUTH §10c: master did int(file_sfreq) == int(0.0333) == 0 and
+    extract_caisr_events divided by zero on this exact file.  PR-4a reads each
+    channel natively — there is no single scalar to truncate — so the record
+    survives and produces plausible features."""
 
-    def test_crashing_fixture_would_truncate_to_zero_under_int(self):
-        """Characterization: the old int() cast really does produce 0 here.
+    def test_stage_sfreq_is_the_value_int_would_have_truncated(self):
+        """Pins WHY the old scalar was fatal: the stage rate int()s to zero,
+        but it now lives per-channel, never as one file-level divisor."""
+        algo_data, _ = _load_fixture_caisr(CRASHING_FIXTURE)
+        _, stage_sfreq = algo_data['stage_caisr']
+        assert stage_sfreq == pytest.approx(STAGE_SFREQ, rel=1e-3)
+        assert int(stage_sfreq) == 0
 
-        Not a fail-on-master test (features.py is unchanged); it pins *why* the
-        cast was fatal, so a future 'int() is fine, just clamp it' change is
-        caught.
-        """
-        _, _, sfreq = _load_fixture_caisr(CRASHING_FIXTURE)
-        assert sfreq == pytest.approx(CRASHING_SFREQ, rel=1e-3)
-        assert int(sfreq) == 0, 'fixture no longer reproduces the truncation bug'
-
-    def test_feature_path_raises_zero_division_with_int_truncated_sfreq(self):
-        """Characterization: sfreq=0 → src/features.py:243 divides by zero."""
-        algo_data, algo_names, sfreq = _load_fixture_caisr(CRASHING_FIXTURE)
-        physio, physio_names = _synthetic_physio()
-
-        with pytest.raises(ZeroDivisionError):
-            get_all_features(physio, physio_names, algo_data, algo_names,
-                             {HEADERS['age']: 71.0}, caisr_sfreq=int(sfreq))
-
-    def test_feature_path_survives_crashing_fixture_with_float_sfreq(self):
-        """The full feature path must survive the 0.0333 Hz record."""
-        algo_data, algo_names, sfreq = _load_fixture_caisr(CRASHING_FIXTURE)
+    def test_feature_path_survives_crashing_fixture(self):
+        """The full feature path must survive the 0.0333 Hz record (no kwarg)."""
+        algo_data, algo_names = _load_fixture_caisr(CRASHING_FIXTURE)
         physio, physio_names = _synthetic_physio()
 
         feats = get_all_features(physio, physio_names, algo_data, algo_names,
-                                 {HEADERS['age']: 71.0}, caisr_sfreq=sfreq)
+                                 {HEADERS['age']: 71.0})
 
-        # CAISR features present, and physically plausible (a night's sleep,
-        # not the 0-second night that int() truncation implies).
+        # A plausible night's sleep, not the 0-second night int() truncation gave.
         assert 'TST_hours' in feats
         assert 0.5 < feats['TST_hours'] < 16.0
 
-    def test_load_caisr_annotations_returns_float_sfreq(self, tmp_path):
-        """_load_caisr_annotations must hand back float 0.0333, not int 0."""
+    def test_load_caisr_annotations_returns_native_dict(self, tmp_path):
+        """_load_caisr_annotations returns the 2-tuple (dict, names); the dict
+        carries the stage channel at its native 0.0333 Hz rate."""
         data_folder = _build_data_folder(tmp_path, caisr_fixture=CRASHING_FIXTURE)
 
-        algo_data, algo_names, sfreq = team_code._load_caisr_annotations(
+        algo_data, algo_names = team_code._load_caisr_annotations(
             data_folder, S_ID, P_ID, SES_ID
         )
 
         assert algo_data is not None, 'a valid 0.0333 Hz EDF must not be dropped'
-        assert isinstance(sfreq, float)
-        assert not isinstance(sfreq, int)
-        assert sfreq == pytest.approx(CRASHING_SFREQ, rel=1e-3)
         assert len(algo_names) == 6
+        _, stage_sfreq = algo_data['stage_caisr']
+        assert stage_sfreq == pytest.approx(STAGE_SFREQ, rel=1e-3)
 
-    def test_run_model_passes_float_sfreq_and_needs_no_retry(
+    def test_run_model_survives_crashing_fixture_no_retry(
             self, tmp_path, model_data, stub_preprocess):
-        """REGRESSION (fails on master): run_model must feed the true 0.0333 Hz.
-
-        On master run_model computes int(sfreq) == 0 and get_all_features raises
-        ZeroDivisionError, which propagates out of run_model (no try/except) and
-        would kill the organizers' scoring loop.  Asserting the spy saw ~0.0333
-        AND was called exactly once proves the fix is at the source — not the
-        Level-2 physio-only retry silently papering over a still-broken cast.
-        """
+        """REGRESSION (master crashes here): run_model returns a real prediction
+        and calls get_all_features exactly once — no ZeroDivisionError, and no
+        Level-2 physio-only retry papering over a still-broken path."""
         data_folder = _build_data_folder(tmp_path, caisr_fixture=CRASHING_FIXTURE)
-        seen = []
+        calls = []
 
         def spy(*args, **kwargs):
-            seen.append(kwargs.get('caisr_sfreq'))
+            calls.append(1)
             return get_all_features(*args, **kwargs)
 
         with patch('team_code.get_all_features', side_effect=spy):
@@ -300,20 +294,17 @@ class TestSfreqTruncationRegression:
                 model_data, _record(), data_folder, verbose=False
             )
 
-        assert len(seen) == 1, f'expected no physio-only retry, got {len(seen)} calls'
-        assert seen[0] == pytest.approx(CRASHING_SFREQ, rel=1e-3), (
-            f'run_model passed caisr_sfreq={seen[0]!r}; master passes int(...) == 0'
-        )
-        # A real prediction from the stub model, not the Level-3 base rate.
+        assert len(calls) == 1, f'expected no physio-only retry, got {len(calls)} calls'
         assert (binary, prob) == (True, STUB_PROB)
 
-    def test_extract_patient_features_passes_float_sfreq(self, tmp_path, stub_preprocess):
-        """REGRESSION (fails on master): the training path had the same int() cast."""
+    def test_extract_patient_features_survives_crashing_fixture(
+            self, tmp_path, stub_preprocess):
+        """REGRESSION (master crashes here): the training path survives too."""
         data_folder = _build_data_folder(tmp_path, caisr_fixture=CRASHING_FIXTURE)
-        seen = []
+        calls = []
 
         def spy(*args, **kwargs):
-            seen.append(kwargs.get('caisr_sfreq'))
+            calls.append(1)
             return get_all_features(*args, **kwargs)
 
         with patch('team_code.get_all_features', side_effect=spy):
@@ -322,7 +313,7 @@ class TestSfreqTruncationRegression:
             )
 
         assert result['ok'], f'featurization failed: {result}'
-        assert seen == [pytest.approx(CRASHING_SFREQ, rel=1e-3)]
+        assert len(calls) == 1
         assert 'TST_hours' in result['features']
 
 
@@ -356,9 +347,9 @@ class TestOrganizerDriverContract:
         assert not isinstance(binary, np.generic)
         assert not isinstance(prob, np.generic)
 
-    @pytest.mark.parametrize('filename,expected_sfreq,n_ch', REAL_CAISR_FIXTURES)
+    @pytest.mark.parametrize('filename,n_ch', REAL_CAISR_FIXTURES)
     def test_organizer_loop_over_every_real_fixture(
-            self, tmp_path, model_data, stub_preprocess, filename, expected_sfreq, n_ch):
+            self, tmp_path, model_data, stub_preprocess, filename, n_ch):
         """Simulate run_model.py's loop: no raise, driver-valid pair, every site."""
         data_folder = _build_data_folder(tmp_path, caisr_fixture=filename)
 
@@ -412,8 +403,7 @@ class TestCascade:
         calls = []
 
         def flaky(physio, names, algo_data, algo_names, demo, **kw):
-            calls.append({'algo_data': algo_data, 'algo_names': algo_names,
-                          'caisr_sfreq': kw.get('caisr_sfreq')})
+            calls.append({'algo_data': algo_data, 'algo_names': algo_names})
             if len(calls) == 1:
                 raise ValueError('malformed CAISR channel')
             return {'TST_hours': 6.0, 'Sleep_Efficiency': 0.9}
@@ -423,12 +413,12 @@ class TestCascade:
                 model_data, _record(), data_folder, verbose=False
             )
 
-        # The retry actually happened, and it was physio-only.
+        # The retry actually happened, and it was physio-only (algo_data dropped
+        # to None; PR-4a removed the caisr_sfreq scalar the retry used to reset).
         assert len(calls) == 2, 'Level-2 retry did not fire'
         assert calls[0]['algo_data'] is not None
         assert calls[1]['algo_data'] is None
         assert calls[1]['algo_names'] == []
-        assert calls[1]['caisr_sfreq'] == team_code.DEFAULT_CAISR_SFREQ
         # A real prediction, NOT the Level-3 base rate.
         assert (binary, prob) == (True, STUB_PROB)
         assert prob != team_code.FALLBACK_PROBABILITY
@@ -504,64 +494,57 @@ class TestCascade:
 # 4. _load_caisr_annotations guard
 # ===========================================================================
 
-class _FakeRaw:
-    """Minimal stand-in for an mne Raw object with a chosen sfreq."""
-
-    def __init__(self, sfreq, ch_names=('STAGE_CAISR',), n=64):
-        self.ch_names = list(ch_names)
-        self.info = {'sfreq': sfreq}
-        self._n = n
-
-    def get_data(self, picks):
-        return np.zeros((1, self._n))
-
-
 class TestCaisrGuard:
+    """PR-4a moved the per-channel rate validation into the reader; team_code's
+    guard is now simply: reader returns falsy (None or {}) → CAISR disabled,
+    yielding the (None, []) 2-tuple so the caller degrades to physio-only."""
 
-    @pytest.mark.parametrize('bad_sfreq', [
-        0, 0.0, -2, -2.0, float('nan'), float('inf'), float('-inf'),
-    ])
-    def test_unusable_sfreq_disables_caisr(self, tmp_path, bad_sfreq):
-        """0 / negative / NaN / inf sfreq → CAISR treated as unavailable."""
+    def test_reader_none_disables_caisr(self, tmp_path):
+        """Unreadable/missing (reader → None) → (None, []) 2-tuple."""
         data_folder = _build_data_folder(tmp_path, caisr_fixture=CRASHING_FIXTURE)
 
-        with patch('team_code.mne.io.read_raw_edf', return_value=_FakeRaw(bad_sfreq)):
-            algo_data, algo_names, sfreq = team_code._load_caisr_annotations(
+        with patch('team_code.read_caisr_annotations', return_value=None):
+            algo_data, algo_names = team_code._load_caisr_annotations(
                 data_folder, S_ID, P_ID, SES_ID
             )
 
-        assert algo_data is None
-        assert algo_names == []
-        assert sfreq == team_code.DEFAULT_CAISR_SFREQ
-        assert sfreq > 0 and np.isfinite(sfreq), 'the default must itself be usable'
+        assert (algo_data, algo_names) == (None, [])
 
-    def test_missing_file_disables_caisr_without_reading(self, tmp_path):
-        """No annotation EDF → unavailable, and mne is never invoked."""
+    def test_reader_empty_dict_disables_caisr(self, tmp_path):
+        """All channels unusable (reader → {}) is falsy → (None, [])."""
+        data_folder = _build_data_folder(tmp_path, caisr_fixture=CRASHING_FIXTURE)
+
+        with patch('team_code.read_caisr_annotations', return_value={}):
+            algo_data, algo_names = team_code._load_caisr_annotations(
+                data_folder, S_ID, P_ID, SES_ID
+            )
+
+        assert (algo_data, algo_names) == (None, [])
+
+    def test_missing_file_disables_caisr(self, tmp_path):
+        """No annotation EDF → (None, []); the reader's existence guard fires."""
         data_folder = _build_data_folder(tmp_path, caisr_fixture=None)
 
-        with patch('team_code.mne.io.read_raw_edf') as reader:
-            algo_data, algo_names, sfreq = team_code._load_caisr_annotations(
-                data_folder, S_ID, P_ID, SES_ID
-            )
+        algo_data, algo_names = team_code._load_caisr_annotations(
+            data_folder, S_ID, P_ID, SES_ID
+        )
 
-        reader.assert_not_called()
-        assert (algo_data, algo_names, sfreq) == (None, [], team_code.DEFAULT_CAISR_SFREQ)
+        assert (algo_data, algo_names) == (None, [])
 
     def test_corrupt_file_disables_caisr(self, tmp_path):
-        """A truncated/garbage EDF makes real MNE raise → unavailable, no crash."""
+        """A truncated/garbage EDF makes edfio raise → (None, []), no crash."""
         data_folder = _build_data_folder(
             tmp_path, caisr_bytes=b'not an edf header, not even close'
         )
 
-        algo_data, algo_names, sfreq = team_code._load_caisr_annotations(
+        algo_data, algo_names = team_code._load_caisr_annotations(
             data_folder, S_ID, P_ID, SES_ID
         )
 
-        assert (algo_data, algo_names, sfreq) == (None, [], team_code.DEFAULT_CAISR_SFREQ)
+        assert (algo_data, algo_names) == (None, [])
 
-    @pytest.mark.parametrize('filename,expected_sfreq,n_ch', REAL_CAISR_FIXTURES)
-    def test_guard_does_not_over_trigger_on_real_files(
-            self, tmp_path, filename, expected_sfreq, n_ch):
+    @pytest.mark.parametrize('filename,n_ch', REAL_CAISR_FIXTURES)
+    def test_guard_does_not_over_trigger_on_real_files(self, tmp_path, filename, n_ch):
         """CATASTROPHIC FALSE NEGATIVE CHECK: every real EDF stays available.
 
         A guard that silently disabled CAISR everywhere would cost far more than
@@ -569,25 +552,27 @@ class TestCaisrGuard:
         """
         data_folder = _build_data_folder(tmp_path, caisr_fixture=filename)
 
-        algo_data, algo_names, sfreq = team_code._load_caisr_annotations(
+        algo_data, algo_names = team_code._load_caisr_annotations(
             data_folder, S_ID, P_ID, SES_ID
         )
 
         assert algo_data is not None, f'{filename} was wrongly rejected'
         assert len(algo_names) == n_ch
-        assert sfreq == pytest.approx(expected_sfreq, rel=1e-3)
         assert all(k == k.lower() for k in algo_data), 'keys must be lowercased'
         assert 'stage_caisr' in algo_data
+        _, stage_sfreq = algo_data['stage_caisr']
+        assert stage_sfreq == pytest.approx(STAGE_SFREQ, rel=1e-3)
 
     def test_run_model_uses_caisr_for_a_valid_2hz_file(self, tmp_path, model_data,
                                                        stub_preprocess):
-        """End-to-end: the 2 Hz training-shape file really reaches the features."""
+        """End-to-end: the 11-channel training-shape file really reaches the
+        features, with native per-channel rates (no caisr_sfreq kwarg)."""
         data_folder = _build_data_folder(tmp_path, caisr_fixture='S0001_11ch_2Hz.edf')
         seen = {}
 
         def spy(physio, names, algo_data, algo_names, demo, **kw):
             seen['algo_names'] = algo_names
-            seen['sfreq'] = kw.get('caisr_sfreq')
+            seen['algo_data'] = algo_data
             return get_all_features(physio, names, algo_data, algo_names, demo, **kw)
 
         with patch('team_code.get_all_features', side_effect=spy):
@@ -596,7 +581,9 @@ class TestCaisrGuard:
             )
 
         assert len(seen['algo_names']) == 11
-        assert seen['sfreq'] == 2.0
+        # Native-rate dict: stage channel at 0.0333 Hz, arousal at 2 Hz.
+        assert seen['algo_data']['stage_caisr'][1] == pytest.approx(STAGE_SFREQ, rel=1e-3)
+        assert seen['algo_data']['arousal_caisr'][1] == pytest.approx(2.0, rel=1e-3)
         assert (binary, prob) == (True, STUB_PROB)
 
 
@@ -656,15 +643,11 @@ class TestVerboseLogging:
         assert 'unreadable annotation EDF' in caplog.text
         assert P_ID in caplog.text
 
-    def test_unusable_sfreq_logs_when_verbose(self, tmp_path, caplog):
-        data_folder = _build_data_folder(tmp_path, caisr_fixture=CRASHING_FIXTURE)
-
-        with caplog.at_level(logging.WARNING, logger='team_code'), \
-             patch('team_code.mne.io.read_raw_edf', return_value=_FakeRaw(0.0)):
-            team_code._load_caisr_annotations(data_folder, S_ID, P_ID, SES_ID,
-                                              verbose=True)
-
-        assert 'unusable sfreq' in caplog.text
+    # NOTE: master's 'unusable sfreq' warning tested a file-level scalar guard
+    # in team_code that PR-4a deleted (the reader now validates per channel).
+    # That intent — bad/zero rates never crash and are surfaced — is re-covered
+    # by tests/test_annotations.py (per-channel skip) and the reader's
+    # 'unreadable annotation EDF' log asserted just above.
 
     def test_caisr_guard_silent_when_not_verbose(self, tmp_path, caplog):
         data_folder = _build_data_folder(tmp_path, caisr_bytes=b'garbage')
@@ -709,7 +692,7 @@ def test_fallback_probability_is_the_training_base_rate():
     assert is_number(team_code.FALLBACK_PROBABILITY)
 
 
-def test_default_caisr_sfreq_is_usable():
-    assert team_code.DEFAULT_CAISR_SFREQ == 2.0
-    assert isinstance(team_code.DEFAULT_CAISR_SFREQ, float)
-    assert team_code.DEFAULT_CAISR_SFREQ > 0
+# NOTE: DEFAULT_CAISR_SFREQ was removed by PR-4a — there is no longer a single
+# CAISR sfreq scalar to default, so its "usable default" test is obsolete. The
+# native-rate reader carries a per-channel sfreq that is validated at read time
+# (tests/test_annotations.py), which is what made the scalar unnecessary.
