@@ -69,12 +69,17 @@ _SAMPLES_PER_EPOCH = 3000  # 100 Hz / (1/30 Hz)
 _N3, _N2, _N1, _REM, _W = 1, 2, 3, 4, 5
 
 # Oximeter features are calibrated physical percent (SpO2 %), NOT an amplifier /
-# belt gain, so they are legitimately absolute and legitimately NOT invariant
-# under a synthetic amplitude rescale. They are the ONLY features allowed to
-# change in the scale-invariance property test. Everything else must be
-# dimensionless. (SpO2's own spectral ratio features -- SPO2_*_rel_power etc.,
-# emitted because 'O2' is a substring of 'SPO2' -- ARE ratios and stay invariant;
-# they are deliberately NOT in this allowlist.)
+# belt gain, so they are the ONLY features allowed to change in the
+# scale-invariance property test; everything else must be dimensionless.
+# PR-3 detail: extract_spo2_features runs _normalize_spo2_scale, which tries
+# x1 / x100 / x1e6 to land the recording MEDIAN in [85, 100] %. A synthetic
+# amplitude rescale (x10, x0.1) pushes the median outside every recoverable
+# scale, so the normalizer rejects it and emits NaN for all four SpO2 features.
+# That finite->NaN transition is a genuine change (a truly dimensionless
+# feature stays numerically identical), which is exactly why these four are
+# allowlisted here. PR-3 also removed the spurious SPO2_*_rel_power / spectral
+# features (SPO2 is no longer substring-typed as EEG), so SpO2 emits ONLY the
+# four keys below.
 _PHYSICAL_UNIT_FEATURES = frozenset({
     'SPO2_mean', 'SPO2_min', 'SPO2_T90', 'SPO2_ODI_approx',
 })
@@ -262,16 +267,26 @@ class TestScaleInvariance(unittest.TestCase):
 
     def test_only_oximeter_percentages_change_with_amplitude(self):
         """Complement to the invariance test: confirm the allowlisted oximeter
-        features DO move under scaling (so the allowlist is load-bearing, not
-        masking a silently-invariant feature)."""
+        features DO change under scaling (so the allowlist is load-bearing, not
+        masking a silently-invariant feature).
+
+        Under PR-3, the baseline record (median ~95 %) is accepted as-is, but the
+        x0.1 rescale drives the median to ~9.5 %, which no scale in
+        _normalize_spo2_scale (x1/x100/x1e6) can bring back into [85, 100], so
+        the normalizer rejects it and all four SpO2 features become NaN. A
+        finite baseline value turning into NaN is a real change; a genuinely
+        dimensionless feature would instead stay numerically identical.
+        """
         data, ch_names, caisr, demo = _build_record()
         keys = list(caisr.keys())
         base = get_all_features(data, ch_names, caisr, keys, demo)
         scaled = get_all_features(data * 0.1, ch_names, caisr, keys, demo)
-        # SPO2_mean/min/T90/ODI all move when the oximeter trace is rescaled.
-        moved = {n for n in _PHYSICAL_UNIT_FEATURES
-                 if abs(scaled[n] - base[n]) > 1e-9 * abs(base[n]) + 1e-12}
-        self.assertEqual(moved, set(_PHYSICAL_UNIT_FEATURES))
+        # Baseline is finite and physiological; the rescaled trace is rejected.
+        for n in _PHYSICAL_UNIT_FEATURES:
+            self.assertFalse(np.isnan(base[n]), f'{n} baseline should be finite')
+            self.assertTrue(np.isnan(scaled[n]),
+                            f'{n} should be NaN once the rescaled median leaves '
+                            '[85, 100] and the normalizer rejects every scale')
 
 
 if __name__ == '__main__':
