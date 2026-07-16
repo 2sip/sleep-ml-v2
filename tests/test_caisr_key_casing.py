@@ -93,7 +93,9 @@ class TestFeatureFunctionsRequireLowercaseKeys:
         result = extract_stage_specific_eeg(
             physio, 100, ['C3-M2'], {'stage_caisr': (stages, sf)}
         )
-        assert 'C3-M2_N3_SWA' in result
+        # PR-9: stage-specific EEG emits within-stage RATIO features (dimensionless),
+        # replacing the old absolute C3-M2_N3_SWA.
+        assert 'C3-M2_N3_delta_rel' in result
 
     def test_caisr_probs_uppercase_returns_empty(self):
         vals = (np.array([0.1, 0.5, 0.9]), STAGE_SFREQ)

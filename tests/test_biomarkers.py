@@ -44,17 +44,25 @@ class TestBiomarkers(unittest.TestCase):
     self.assertLess(decay, 1.0)
     self.assertGreater(decay, 0)
 
-  def test_hrv_rmssd(self):
+  def test_hrv_emits_nothing_until_real_rr_intervals(self):
+    """PR-9: extract_hrv_features is intentionally a no-op.
+
+    The former ECG_RMSSD_proxy / ECG_variance were computed on the RAW ECG
+    waveform (not R-peak-to-R-peak intervals): they were high-frequency
+    amplitude statistics that scaled with amplifier gain -- site fingerprints,
+    not HRV. Real RR-interval HRV arrives in PR-3. Until then the function
+    emits {} regardless of the input signal.
+    """
     sfreq = 100
-    # Case 1: Constant signal (Zero RMSSD)
+    # Constant signal and high-variability signal alike yield no features.
     data_const = np.array([np.ones(1000)])
-    feats_const = extract_hrv_features(data_const, sfreq, ['ECG'])
-    self.assertEqual(feats_const['ECG_RMSSD_proxy'], 0)
-    
-    # Case 2: High variability
+    self.assertEqual(extract_hrv_features(data_const, sfreq, ['ECG']), {})
+
     data_var = np.array([np.random.randn(1000)])
-    feats_var = extract_hrv_features(data_var, sfreq, ['ECG'])
-    self.assertGreater(feats_var['ECG_RMSSD_proxy'], 0)
+    self.assertEqual(extract_hrv_features(data_var, sfreq, ['ECG']), {})
+
+    # And no ECG channel present -> still {} (no crash on missing ECG).
+    self.assertEqual(extract_hrv_features(data_var, sfreq, ['F3']), {})
 
 if __name__ == '__main__':
   unittest.main()
