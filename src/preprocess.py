@@ -17,10 +17,17 @@ _CANONICAL_MAP = {
     'O1-M2': ['O1-M2', 'O1:M2', 'O1/M2', 'O1-A2', 'O1:A2', 'O1-REF', 'O1:REF'],
     'O2-M1': ['O2-M1', 'O2:M1', 'O2/M1', 'O2-A1', 'O2:A1', 'O2-REF', 'O2:REF'],
     'SPO2': ['SPO2', 'SAO2', 'SPO2_AVG', 'SPO2-REF', 'SAO2_AVG'],
-    'RESP_THORAX': ['THORAX', 'CHEST', 'THROAT', 'CHEST_EFFORT', 'THORAX_EFFORT'],
-    'RESP_ABDOMEN': ['ABDOMINAL', 'ABDOMEN', 'ABD', 'ABDO_EFFORT', 'ABD_EFFORT'],
-    'RESP_AIRFLOW': ['AIRFLOW', 'C-FLOW', 'CFLOW', 'FLOW_DR', 'NASAL PRESSURE', 'NPT', 'THERM', 'THERMISTOR', 'PTAF', 'FLOW'],
+    'RESP_THORAX': ['THORAX', 'CHEST', 'THROAT', 'CHEST_EFFORT', 'THORAX_EFFORT', 'RESPITRACE CHEST', 'THORACIC'],
+    'RESP_ABDOMEN': ['ABDOMINAL', 'ABDOMEN', 'ABD', 'ABDO_EFFORT', 'ABD_EFFORT', 'RESPITRACE ABDOM'],
+    'RESP_AIRFLOW': ['AIRFLOW', 'C-FLOW', 'CFLOW', 'FLOW_DR', 'NASAL PRESSURE', 'NPT', 'THERM', 'THERMISTOR', 'PTAF', 'FLOW', 'NASAL'],
 }
+
+# Canonical EEG channel names, used for EXACT-match channel typing after
+# get_canonical_channels() has renamed channels to their canonical form. Exact
+# match (not substring) is required: 'O2' is a substring of 'SPO2', so substring
+# matching mis-typed the SpO2 channel as EEG and bandpass-filtered / spectrally
+# analysed it. See _CANONICAL_MAP keys for the full set.
+_EEG_CANONICAL = frozenset({'F3-M2', 'F4-M1', 'C3-M2', 'C4-M1', 'O1-M2', 'O2-M1'})
 _COMP_ALIASES = {
     'F3': ['F3', 'EEG F3', 'F3-REF'], 'F4': ['F4', 'EEG F4', 'F4-REF'],
     'C3': ['C3', 'EEG C3', 'C3-REF'], 'C4': ['C4', 'EEG C4', 'C4-REF'],
@@ -48,9 +55,15 @@ def _find_needed_picks(ch_names_raw: list[str]) -> list[int]:
     ch_upper = [c.upper() for c in ch_names_raw]
     needed: set[int] = set()
     for target, aliases in _CANONICAL_MAP.items():
-        direct = next((i for i, c in enumerate(ch_upper) if c in aliases), None)
-        if direct is not None:
-            needed.add(direct)
+        # Iterate aliases in PRIORITY order (not channel order) and pick the
+        # first alias present, mirroring get_canonical_channels() exactly. Issue
+        # #31: the old `next(i for i,c in enumerate(ch_upper) if c in aliases)`
+        # returned the earliest CHANNEL matching any alias, so when an EDF held
+        # several airflow candidates (e.g. CFLOW, AIRFLOW, PTAF) selective load
+        # picked a different physical channel than full load resolved.
+        direct_alias = next((a for a in aliases if a in ch_upper), None)
+        if direct_alias is not None:
+            needed.add(ch_upper.index(direct_alias))
         elif '-' in target:
             base_k, ref_k = target.split('-')
             base_idx = next(
@@ -151,7 +164,7 @@ def preprocess_edf(
         del raw  # release MNE object; keep only the numpy array
 
         for i, ch_name in enumerate(ch_names):
-            if any(eeg in ch_name for eeg in ['F3', 'F4', 'C3', 'C4', 'O1', 'O2']): data[i] = apply_filters(data[i], target_sfreq, 'EEG')
+            if ch_name in _EEG_CANONICAL: data[i] = apply_filters(data[i], target_sfreq, 'EEG')
             elif 'RESP' in ch_name: data[i] = apply_filters(data[i], target_sfreq, 'RESP')
             elif 'EKG' in ch_name or 'ECG' in ch_name: data[i] = apply_filters(data[i], target_sfreq, 'ECG')
             elif 'EMG' in ch_name or 'CHIN' in ch_name: data[i] = apply_filters(data[i], target_sfreq, 'EMG')

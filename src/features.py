@@ -23,6 +23,15 @@ _STAGE_SCORED = frozenset({1, 2, 3, 4, 5})
 _STAGE_SLEEP = frozenset({1, 2, 3, 4})
 _STAGE_CODE = {'W': 5, 'N1': 3, 'N2': 2, 'N3': 1, 'REM': 4}
 
+# Canonical EEG channel names for EXACT-match typing. physio_ch_names arrive
+# already renamed to canonical form by get_canonical_channels(), so substring
+# tests like `'O2' in ch` mis-classified 'SPO2' as an EEG channel and emitted
+# spurious SPO2_*_rel_power / SPO2_slowing_ratio features. Exact membership
+# structurally prevents that at every EEG dispatch site.
+_EEG_CANONICAL = frozenset({'F3-M2', 'F4-M1', 'C3-M2', 'C4-M1', 'O1-M2', 'O2-M1'})
+# Central/occipital subset used by extract_sleep_dynamics (C3, O1 only).
+_EEG_CANONICAL_C3O1 = frozenset({'C3-M2', 'O1-M2'})
+
 # Survival variables and identifiers that must never enter the feature vector.
 # These columns are present in the raw demographics dict but encode the label
 # directly (Time_to_Event) or carry patient/site identity (BidsFolder, SiteID).
@@ -42,8 +51,8 @@ def extract_eeg_features(data, sfreq, ch_names):
   - Spectral Entropy: Measure of signal complexity. Lower entropy is often associated with impairment.
   """
   features = {}
-  eeg_indices = [i for i, ch in enumerate(ch_names) if any(e in ch for e in ['F3', 'F4', 'C3', 'C4', 'O1', 'O2'])]
-  
+  eeg_indices = [i for i, ch in enumerate(ch_names) if ch in _EEG_CANONICAL]
+
   if not eeg_indices:
     return features
     
@@ -83,7 +92,7 @@ def extract_sleep_dynamics(data, sfreq, ch_names):
     of the night vs the first quarter. Flattened decay is a marker for poor sleep quality.
   """
   features = {}
-  eeg_indices = [i for i, ch in enumerate(ch_names) if any(e in ch for e in ['C3', 'O1'])]
+  eeg_indices = [i for i, ch in enumerate(ch_names) if ch in _EEG_CANONICAL_C3O1]
   if not eeg_indices: return features
 
   # Partition the recording into 4 temporal windows
@@ -100,10 +109,44 @@ def extract_sleep_dynamics(data, sfreq, ch_names):
       features[f'{ch_name}_SWA_decay_ratio'] = swa_values[-1] / swa_values[0]
   return features
 
+# SpO2 unit scales seen across sites and the physiological percent window we
+# rescale each recording's MEDIAN into. Raw SpO2 arrives on three different
+# scales: a fraction (~0.92), already-percent (~97), or a mislabelled-uV
+# artifact (~9e-5, S0001 tags SaO2 as 'uV' so MNE applies the uV->V factor).
+# Multiplying by 1e6 / 100 / 1 lands each into percent. Scales are tried in
+# ascending order so the smallest factor that yields a plausible median wins.
+_SPO2_SCALES = (1.0, 100.0, 1e6)
+_SPO2_MEDIAN_RANGE = (85.0, 100.0)
+
+
+def _normalize_spo2_scale(signal):
+  """Rescale an SpO2 waveform to percent by inferring its physical scale.
+
+  Uses the median (robust to desaturation dips and any zero-padding tail) to
+  pick the multiplier from _SPO2_SCALES that lands the median in the
+  physiological percent range. Returns the rescaled signal, or None if no scale
+  is plausible (all-NaN input, or a median that no factor brings into range) —
+  in which case the caller emits NaN features rather than garbage.
+
+  Placed in the feature layer, not preprocess, so a single code path normalises
+  identically for training and inference on the same record, and the cached
+  physio signal stays in its raw units.
+  """
+  finite = signal[np.isfinite(signal)]
+  if finite.size == 0:
+    return None
+  median = float(np.median(finite))
+  lo, hi = _SPO2_MEDIAN_RANGE
+  for scale in _SPO2_SCALES:
+    if lo <= median * scale <= hi:
+      return signal * scale
+  return None
+
+
 def extract_spo2_features(data, sfreq, ch_names):
   """
   Extracts oxygenation and desaturation biomarkers.
-  
+
   Biomarkers:
   - T90: Total time spent below 90% oxygen saturation (marker for hypoxia).
   - ODI Approx: Rate of significant drops (>3%) per hour.
@@ -111,9 +154,12 @@ def extract_spo2_features(data, sfreq, ch_names):
   features = {}
   spo2_idx = next((i for i, ch in enumerate(ch_names) if ch == 'SPO2'), None)
   if spo2_idx is None: return features
-  signal = data[spo2_idx]
-  # Scale normalization
-  if np.nanmean(signal) < 1.0: signal = signal * 100
+  signal = _normalize_spo2_scale(data[spo2_idx])
+  # No plausible scale -> emit NaN for every SpO2 feature (consistent columns)
+  # instead of numbers computed on un-normalised / all-NaN data.
+  if signal is None:
+    return {'SPO2_mean': np.nan, 'SPO2_min': np.nan,
+            'SPO2_T90': np.nan, 'SPO2_ODI_approx': np.nan}
   features['SPO2_mean'] = np.nanmean(signal)
   features['SPO2_min'] = np.nanmin(signal)
   # TODO(Task 7): SPO2_T90 is computed over the full padded signal length rather
@@ -202,7 +248,7 @@ def extract_stage_specific_eeg(data, physio_sfreq, ch_names, caisr_data):
   stages_up = stages_up[:min_len]
   data_trim = data[:, :min_len]
 
-  eeg_indices = [i for i, ch in enumerate(ch_names) if any(e in ch for e in ['F3', 'F4', 'C3', 'C4', 'O1', 'O2'])]
+  eeg_indices = [i for i, ch in enumerate(ch_names) if ch in _EEG_CANONICAL]
   for idx in eeg_indices:
     ch_name = ch_names[idx]
     signal = data_trim[idx]

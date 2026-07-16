@@ -70,18 +70,20 @@ class TestExtractEegFeatures(unittest.TestCase):
     def test_extract_eeg_features(self):
         sfreq = 100
         data = np.random.randn(2, 1000)
-        ch_names = ['F3', 'C4']
+        # Canonical EEG names after PR-3 exact-match typing (short 'F3'/'C4' no
+        # longer match _EEG_CANONICAL = {'F3-M2', 'F4-M1', 'C3-M2', ...}).
+        ch_names = ['F3-M2', 'C4-M1']
         features = extract_eeg_features(data, sfreq, ch_names)
-        self.assertIn('F3_delta_rel_power', features)
-        self.assertIn('C4_slowing_ratio', features)
+        self.assertIn('F3-M2_delta_rel_power', features)
+        self.assertIn('C4-M1_slowing_ratio', features)
         self.assertTrue(all(0 <= v <= 1 for k, v in features.items() if 'rel_power' in k))
 
     def test_no_eeg_channels_returns_empty(self):
-        # 'SPO2' contains the substring 'O2' which matches the EEG filter, so
-        # use 'ECG' which has no EEG-name substrings.
-        data = np.random.randn(1, 1000)
-        features = extract_eeg_features(data, 100, ['ECG'])
-        self.assertEqual(features, {})
+        # PR-3 exact-match regression: 'SPO2' contains the substring 'O2' but is
+        # NOT in _EEG_CANONICAL, so it must yield no EEG features (the old
+        # substring dispatch mis-typed it as EEG). 'ECG' likewise returns {}.
+        data = np.random.randn(2, 1000)
+        self.assertEqual(extract_eeg_features(data, 100, ['SPO2', 'ECG']), {})
 
 
 class TestExtractSpo2Features(unittest.TestCase):
@@ -232,11 +234,13 @@ class TestExtractStageSpecificEeg(unittest.TestCase):
             self.assertNotIn(absent, feats)
 
     def test_no_eeg_channels_returns_empty(self):
-        # 'SPO2' contains 'O2' substring; use 'ECG' which has no EEG channel prefix.
+        # PR-3 exact-match: 'SPO2' contains the 'O2' substring but is not in
+        # _EEG_CANONICAL, so the stage-specific EEG extractor must skip it (and
+        # 'ECG'), emitting nothing.
         stages = np.full(300, _N3)
-        data = np.zeros((1, 300 * 3000))
+        data = np.zeros((2, 300 * 3000))
         features = extract_stage_specific_eeg(
-            data, 100, ['ECG'], _native({'stage_caisr': (stages, 1.0 / 30.0)})
+            data, 100, ['SPO2', 'ECG'], _native({'stage_caisr': (stages, 1.0 / 30.0)})
         )
         self.assertEqual(features, {})
 

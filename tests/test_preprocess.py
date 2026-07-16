@@ -37,6 +37,7 @@ from src.preprocess import (
     preprocess_edf,
     _CANONICAL_MAP,
     _COMP_ALIASES,
+    _EEG_CANONICAL,
 )
 
 # Real EDF for regression tests; skip if not present (CI without dataset).
@@ -315,7 +316,7 @@ class TestPreprocessEdfRegression(unittest.TestCase):
             raw_std.resample(target_sfreq)
             data = raw_std.get_data()
         for i, ch_name in enumerate(ch_names):
-            if any(eeg in ch_name for eeg in ['F3', 'F4', 'C3', 'C4', 'O1', 'O2']):
+            if ch_name in _EEG_CANONICAL:
                 data[i] = apply_filters(data[i], target_sfreq, 'EEG')
             elif 'RESP' in ch_name:
                 data[i] = apply_filters(data[i], target_sfreq, 'RESP')
@@ -336,13 +337,6 @@ class TestPreprocessEdfRegression(unittest.TestCase):
     def test_data_shape_identical(self):
         self.assertEqual(self.new_data.shape, self.old_data.shape)
 
-    @pytest.mark.xfail(
-        reason='Issue #31: _find_needed_picks selects CFLOW while full load '
-        'selects canonical-priority AIRFLOW, so RESP_AIRFLOW diverges. Masked '
-        'until the RESP filter was fixed (was all-NaN). Fixed in PR-3; remove '
-        'this marker then.',
-        strict=False,
-    )
     def test_data_values_identical(self):
         # Selective pick vs full load should produce numerically identical arrays.
         np.testing.assert_array_equal(
