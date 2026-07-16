@@ -5,7 +5,7 @@ Standardization and Preprocessing for clinical EDF files.
 """
 from __future__ import annotations
 import os, glob, mne, numpy as np, pandas as pd, argparse
-from scipy.signal import butter, filtfilt, iirnotch
+from scipy.signal import butter, filtfilt, iirnotch, sosfiltfilt
 
 # Canonical channel definitions at module level so _find_needed_picks can use
 # them without constructing local dicts on every call.
@@ -82,8 +82,11 @@ def apply_filters(data, sfreq, ch_type):
     else: return data
     high = min(high, sfreq / 2 - 0.5)
     if low >= high: return data
-    b, a = butter(4, [low, high], btype='bandpass', fs=sfreq)
-    return filtfilt(b, a, data)
+    # Second-order sections, not transfer-function (b, a) form. RESP normalizes
+    # to 0.001-0.007 of Nyquist at 100 Hz; the ba coefficients lose all precision
+    # that close to DC and filtfilt returns all-NaN.
+    sos = butter(4, [low, high], btype='bandpass', fs=sfreq, output='sos')
+    return sosfiltfilt(sos, data)
 
 
 def get_canonical_channels(raw):
