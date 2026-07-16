@@ -23,7 +23,6 @@ os.environ.setdefault('VECLIB_MAXIMUM_THREADS', '1')
 os.environ.setdefault('NUMEXPR_NUM_THREADS', '1')
 
 import joblib
-import mne
 import numpy as np
 import pandas as pd
 from scipy.signal import resample
@@ -35,6 +34,7 @@ from sklearn.preprocessing import QuantileTransformer
 from tqdm import tqdm
 
 from helper_code import *
+from src.annotations import read_caisr_annotations
 from src.features import get_all_features
 from src.preprocess import apply_filters, get_canonical_channels, preprocess_edf
 
@@ -84,12 +84,6 @@ def _container_cpu_count() -> int:
 # exception unless --allow_failures is passed, which would kill the whole run.
 FALLBACK_PROBABILITY = 0.0755
 
-# CAISR sample rate assumed when no usable annotation EDF exists. Only used to
-# keep the get_all_features signature satisfied; CAISR features are not emitted
-# when algo_data is None.
-DEFAULT_CAISR_SFREQ = 2.0
-
-
 def resolve_data_folder(data_folder):
     if os.path.exists(os.path.join(data_folder, DEMOGRAPHICS_FILE)):
         return data_folder
@@ -102,43 +96,22 @@ def resolve_data_folder(data_folder):
 
 def _load_caisr_annotations(
     data_folder: str, s_id: str, p_id: str, ses_id: str, verbose: bool = False,
-) -> tuple[dict | None, list, float]:
-    """Load the CAISR annotation EDF for one record.
+) -> tuple[dict | None, list]:
+    """Load the CAISR annotation EDF for one record at each channel's native rate.
 
-    Returns (algo_data, algo_names, caisr_sfreq). When the file is absent,
-    unreadable, or carries an unusable sample rate, returns (None, [], default)
-    so the caller degrades to physio-only features instead of failing.
+    Returns (algo_data, algo_names). algo_data is the native-rate dict from
+    src.annotations.read_caisr_annotations — each lowercase channel label maps
+    to a (data, sampling_frequency) tuple — so there is no single CAISR sfreq
+    scalar and no divide-by-zero from a truncated file-level rate. When the file
+    is absent, unreadable, or has no usable channels, returns (None, []) so the
+    caller degrades to physio-only features instead of failing.
     """
     a_file = os.path.join(data_folder, ALGORITHMIC_ANNOTATIONS_SUBFOLDER, s_id,
                           f"{p_id}_ses-{ses_id}_caisr_annotations.edf")
-    if not os.path.exists(a_file):
-        return None, [], DEFAULT_CAISR_SFREQ
-
-    try:
-        a_raw = mne.io.read_raw_edf(a_file, preload=True, verbose=False)
-        # Lowercase keys: MNE preserves EDF native case (often uppercase,
-        # e.g. STAGE_CAISR), but all feature functions check lowercase literals
-        # ('stage_caisr', 'arousal_caisr', ...). Mismatch silently drops all
-        # CAISR-derived features.
-        algo_data = {ch.lower(): a_raw.get_data(picks=ch)[0] for ch in a_raw.ch_names}
-        algo_names = [ch.lower() for ch in a_raw.ch_names]
-        # float(), NOT int(): at test site I0007 one real CAISR file reports
-        # sfreq = 0.0333 Hz (one sample per 30-s epoch). int() truncates it to 0
-        # and features.extract_caisr_events then divides by (sfreq * 3600).
-        caisr_sfreq = float(a_raw.info['sfreq'])
-        del a_raw  # free the annotation EDF before the caller loads the physio EDF
-    except Exception as exc:
-        if verbose:
-            logger.warning("  [CAISR] %s: unreadable annotation EDF (%s)", p_id, exc)
-        return None, [], DEFAULT_CAISR_SFREQ
-
-    if not np.isfinite(caisr_sfreq) or caisr_sfreq <= 0:
-        if verbose:
-            logger.warning("  [CAISR] %s: unusable sfreq %r; using physio-only features",
-                           p_id, caisr_sfreq)
-        return None, [], DEFAULT_CAISR_SFREQ
-
-    return algo_data, algo_names, caisr_sfreq
+    algo_data = read_caisr_annotations(a_file, verbose=verbose)
+    if not algo_data:
+        return None, []
+    return algo_data, list(algo_data.keys())
 
 
 def _extract_patient_features(record: dict, data_folder: str, label: int, demo: dict) -> dict:
@@ -151,7 +124,7 @@ def _extract_patient_features(record: dict, data_folder: str, label: int, demo: 
     s_id = record[HEADERS['site_id']]
     ses_id = record[HEADERS['session_id']]
     try:
-        algo_data, algo_names, caisr_sfreq = _load_caisr_annotations(
+        algo_data, algo_names = _load_caisr_annotations(
             data_folder, s_id, p_id, ses_id
         )
 
@@ -167,7 +140,6 @@ def _extract_patient_features(record: dict, data_folder: str, label: int, demo: 
 
         feats = get_all_features(
             physio_data, physio_names, algo_data, algo_names, demo,
-            caisr_sfreq=caisr_sfreq,
         )
         current_age = load_age(demo)
         return {
@@ -489,7 +461,7 @@ def _run_model_impl(model_data, record, data_folder, verbose):
     )
     actual_age = load_age(demo)
 
-    algo_data, algo_names, caisr_sfreq = _load_caisr_annotations(
+    algo_data, algo_names = _load_caisr_annotations(
         data_folder, s_id, p_id, ses_id, verbose
     )
 
@@ -507,7 +479,6 @@ def _run_model_impl(model_data, record, data_folder, verbose):
             try:
                 feats = get_all_features(
                     physio_data, physio_names, algo_data, algo_names, demo,
-                    caisr_sfreq=caisr_sfreq,
                 )
             except Exception as exc:
                 # Level 2: a malformed CAISR file must not cost us the record.
@@ -521,7 +492,6 @@ def _run_model_impl(model_data, record, data_folder, verbose):
                                    p_id, type(exc).__name__, exc)
                 feats = get_all_features(
                     physio_data, physio_names, None, [], demo,
-                    caisr_sfreq=DEFAULT_CAISR_SFREQ,
                 )
 
     # replace inf before fill: fillna(0) handles NaN but not ±inf.

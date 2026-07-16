@@ -22,8 +22,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
 
+import os
 import unittest
+from pathlib import Path
+
 import numpy as np
+from src.annotations import read_caisr_annotations
 from src.features import (
     extract_eeg_features,
     extract_spo2_features,
@@ -35,6 +39,19 @@ from src.features import (
     extract_demographic_features,
     get_all_features,
 )
+
+# Real S0001 CAISR fixture — the orchestrator-verified reference record.  Its
+# corrected feature values (Sleep_Efficiency 0.7913, pct_N3 0.0339, AHI 42.87)
+# are what master got WRONG (SE 1.0, pct_N3 0.0, AHI 1447) via MNE resampling +
+# the transposed stage map; asserting them here pins the PR-4a fix.
+_FIXTURE_DIR = Path(__file__).parent / 'fixtures' / 'caisr'
+_S0001 = str(_FIXTURE_DIR / 'S0001_11ch_2Hz.edf')
+
+
+def _native(key_to_array_sfreq):
+    """Build a native-rate CAISR dict {label: (np.ndarray, sfreq)} inline."""
+    return {k: (np.asarray(a, dtype=float), float(sf))
+            for k, (a, sf) in key_to_array_sfreq.items()}
 
 
 def _make_demo(race='White', ethnicity='Not Hispanic'):
@@ -132,69 +149,110 @@ class TestExtractRespFeatures(unittest.TestCase):
         self.assertAlmostEqual(features['RESP_THORAX_rate_mean'], 0.2, delta=0.05)
 
 
+# CAISR stage-code map under test (GROUND_TRUTH.md §10e):
+#   1 = N3, 2 = N2, 3 = N1, 4 = REM, 5 = W; anything else (0 or 9) is unscored.
+_N3, _N2, _N1, _REM, _W = 1, 2, 3, 4, 5
+
+
 class TestExtractStageSpecificEeg(unittest.TestCase):
+    """New signature: extract_stage_specific_eeg(data, physio_sfreq, ch_names,
+    caisr_data) with caisr_data = {label: (array, sfreq)}."""
+
     def test_missing_stage_key_returns_empty(self):
-        data = np.random.randn(1, 1000)
-        features = extract_stage_specific_eeg(data, 10, ['C3-M2'], {}, 2)
+        data = np.random.randn(1, 3000)
+        features = extract_stage_specific_eeg(data, 100, ['C3-M2'], {})
         self.assertEqual(features, {})
 
-    def test_n3_n2_wake_markers_produced(self):
-        # Use low sfreq to keep arrays small.
-        physio_sfreq, caisr_sfreq = 10, 2
-        ratio = physio_sfreq // caisr_sfreq  # 5
-        min_stage_annot = (physio_sfreq * 60) // ratio + 1  # 121 per stage
-        n_per_stage = 200  # well above minimum
-        stages = np.concatenate([
-            np.full(n_per_stage, 3),  # N3
-            np.full(n_per_stage, 2),  # N2
-            np.full(n_per_stage, 0),  # Wake
-        ])
-        n_physio = len(stages) * ratio
+    def test_epoch_alignment_and_stage_codes(self):
+        """PR-4a masks: each 0.0333 Hz stage label covers 3000 physio samples at
+        100 Hz, and N3 SWA is keyed to CODE 1 (not the transposed code 3).
+
+        A distinctive delta-band signal is injected ONLY into the code-1 (N3)
+        epochs.  If the mask is correct it surfaces as a large N3_SWA; if the
+        stage codes were transposed the same epochs (relabelled code 3) would
+        leave the N3 mask empty and drop the feature entirely.
+        """
+        physio_sfreq, stage_sfreq = 100, 1.0 / 30.0
+        samples_per_epoch = int(round(physio_sfreq / stage_sfreq))  # 3000
+        self.assertEqual(samples_per_epoch, 3000)
+
+        # 4 N3 epochs, then 4 Wake epochs (each mask = 12000 > physio*60 = 6000).
+        stages = np.concatenate([np.full(4, _N3), np.full(4, _W)])
+        n_physio = len(stages) * samples_per_epoch
         rng = np.random.default_rng(0)
-        data = rng.standard_normal((1, n_physio)) * 1e-5
-        caisr_data = {'stage_caisr': stages}
-        features = extract_stage_specific_eeg(
-            data, physio_sfreq, ['C3-M2'], caisr_data, caisr_sfreq
+        data = rng.standard_normal((1, n_physio)) * 1e-6
+        # Inject a strong 2 Hz (delta) oscillation into the N3 epochs only.
+        n3_span = slice(0, 4 * samples_per_epoch)
+        t = np.arange(4 * samples_per_epoch) / physio_sfreq
+        data[0, n3_span] += np.sin(2 * np.pi * 2.0 * t)
+
+        correct = extract_stage_specific_eeg(
+            data, physio_sfreq, ['C3-M2'], _native({'stage_caisr': (stages, stage_sfreq)})
         )
-        self.assertIn('C3-M2_N3_SWA', features)
-        self.assertIn('C3-M2_N2_Spindle_Power', features)
-        self.assertIn('C3-M2_Wake_slowing_ratio', features)
+        self.assertIn('C3-M2_N3_SWA', correct)
+        self.assertGreater(correct['C3-M2_N3_SWA'], 1e-3)
+
+        # Relabel the SAME injected epochs as code 3 (N1). N3 mask (code 1) is now
+        # empty -> the N3_SWA feature disappears: proof the mask follows the code.
+        mislabelled = np.concatenate([np.full(4, _N1), np.full(4, _W)])
+        transposed = extract_stage_specific_eeg(
+            data, physio_sfreq, ['C3-M2'],
+            _native({'stage_caisr': (mislabelled, stage_sfreq)})
+        )
+        self.assertNotIn('C3-M2_N3_SWA', transposed)
 
     def test_no_eeg_channels_returns_empty(self):
         # 'SPO2' contains 'O2' substring; use 'ECG' which has no EEG channel prefix.
-        stages = np.full(300, 3)
-        data = np.zeros((1, 300 * 5))
+        stages = np.full(300, _N3)
+        data = np.zeros((1, 300 * 3000))
         features = extract_stage_specific_eeg(
-            data, 10, ['ECG'], {'stage_caisr': stages}, 2
+            data, 100, ['ECG'], _native({'stage_caisr': (stages, 1.0 / 30.0)})
         )
         self.assertEqual(features, {})
 
 
 class TestExtractSleepArchitecture(unittest.TestCase):
+    """New signature: extract_sleep_architecture(caisr_data)."""
+
     def test_missing_stage_key_returns_empty(self):
-        features = extract_sleep_architecture({}, 2)
+        features = extract_sleep_architecture({})
         self.assertEqual(features, {})
 
-    def test_sleep_architecture_keys_and_values(self):
-        n_wake, n_n1, n_n2, n_n3, n_rem = 100, 50, 200, 100, 50
-        stages = np.concatenate([
-            np.zeros(n_wake, dtype=int),
-            np.ones(n_n1, dtype=int),
-            np.full(n_n2, 2, dtype=int),
-            np.full(n_n3, 3, dtype=int),
-            np.full(n_rem, 4, dtype=int),
-        ])
-        caisr_data = {'stage_caisr': stages}
-        features = extract_sleep_architecture(caisr_data, sfreq=2)
-        self.assertIn('TST_hours', features)
-        self.assertIn('Sleep_Efficiency', features)
-        for stage in ['W', 'N1', 'N2', 'N3', 'REM']:
-            self.assertIn(f'pct_{stage}', features)
-        total = sum(features[f'pct_{s}'] for s in ['W', 'N1', 'N2', 'N3', 'REM'])
-        self.assertAlmostEqual(total, 1.0, places=10)
-        # Sleep efficiency: non-wake / total
-        expected_eff = (n_n1 + n_n2 + n_n3 + n_rem) / len(stages)
-        self.assertAlmostEqual(features['Sleep_Efficiency'], expected_eff, places=10)
+    def test_stage_map_uses_correct_codes_and_excludes_0_and_9(self):
+        """The transposition-nailing test.  Counts are all DISTINCT so the
+        correct map (1=N3, 5=W) cannot be confused with the old one (3=N3,
+        0=W), and BOTH unscored sentinels (0 and 9) are excluded from scored.
+        """
+        counts = {_N3: 11, _N2: 22, _N1: 33, _REM: 44, _W: 55}
+        n_unscored_0, n_unscored_9 = 7, 13
+        stages = np.concatenate([np.full(c, code) for code, c in counts.items()]
+                                + [np.zeros(n_unscored_0), np.full(n_unscored_9, 9)])
+        n_scored = sum(counts.values())  # 165 — must exclude the 20 unscored
+        n_sleep = counts[_N3] + counts[_N2] + counts[_N1] + counts[_REM]  # 110
+
+        feats = extract_sleep_architecture(_native({'stage_caisr': (stages, 1.0 / 30.0)}))
+
+        # pct_N3 keyed to CODE 1 (=11), NOT code 3 (=33 -> would be N1's count).
+        self.assertAlmostEqual(feats['pct_N3'], 11 / n_scored, places=12)
+        # pct_W keyed to CODE 5 (=55), NOT code 0 (=7 unscored).
+        self.assertAlmostEqual(feats['pct_W'], 55 / n_scored, places=12)
+        self.assertAlmostEqual(feats['pct_N1'], 33 / n_scored, places=12)
+        # Denominator excludes 0 and 9: SE and pct sum prove it.
+        self.assertAlmostEqual(feats['Sleep_Efficiency'], n_sleep / n_scored, places=12)
+        total = sum(feats[f'pct_{s}'] for s in ['W', 'N1', 'N2', 'N3', 'REM'])
+        self.assertAlmostEqual(total, 1.0, places=12)
+        self.assertAlmostEqual(feats['TST_hours'], n_sleep * 30.0 / 3600.0, places=12)
+
+    def test_real_s0001_corrected_values(self):
+        """REGRESSION (master gives SE=1.0, pct_N3=0.0): the native reader + the
+        corrected map produce the orchestrator-verified numbers."""
+        caisr = read_caisr_annotations(_S0001)
+        feats = extract_sleep_architecture(caisr)
+        self.assertAlmostEqual(feats['Sleep_Efficiency'], 0.7913, places=4)
+        self.assertAlmostEqual(feats['pct_N3'], 0.0339, places=4)
+        total = sum(feats[f'pct_{s}'] for s in ['W', 'N1', 'N2', 'N3', 'REM'])
+        self.assertAlmostEqual(total, 1.0, places=6)
+        self.assertTrue(3.0 < feats['TST_hours'] < 12.0)
 
 
 class TestExtractCaisrProbs(unittest.TestCase):
@@ -202,41 +260,69 @@ class TestExtractCaisrProbs(unittest.TestCase):
         features = extract_caisr_probs({})
         self.assertEqual(features, {})
 
-    def test_caisr_prob_keys_produce_mean_std(self):
-        vals = np.array([0.1, 0.5, 0.9])
-        features = extract_caisr_probs({'alpha_caisr_prob': vals, 'beta_caisr_prob': vals * 0.5})
-        self.assertIn('mean_alpha_caisr_prob', features)
-        self.assertIn('std_alpha_caisr_prob', features)
-        self.assertIn('mean_beta_caisr_prob', features)
-        self.assertAlmostEqual(features['mean_alpha_caisr_prob'], 0.5, places=10)
+    def test_sentinel_is_clipped_out_of_prob_stats(self):
+        """A 9.0 unscored sentinel must not leak into mean/std: values are
+        clipped to [0, 1] first.  clip(9)=1, so the sentinel cannot pull the
+        mean above 1 the way the raw mean (>1) would."""
+        vals = np.array([0.1, 0.2, 0.9, 9.0, 9.0])
+        features = extract_caisr_probs(_native({'caisr_prob_w': (vals, 1.0 / 30.0)}))
+        mean = features['mean_caisr_prob_w']
+        self.assertIn('std_caisr_prob_w', features)
+        self.assertTrue(0.0 <= mean <= 1.0)
+        self.assertAlmostEqual(mean, float(np.mean(np.clip(vals, 0.0, 1.0))), places=12)
+        # Proof the clip did something: the raw (unclipped) mean is out of range.
+        self.assertGreater(float(np.mean(vals)), 1.0)
 
     def test_non_prob_keys_are_ignored(self):
-        features = extract_caisr_probs({'stage_caisr': np.zeros(100)})
+        features = extract_caisr_probs(_native({'stage_caisr': (np.zeros(100), 1.0 / 30.0)}))
         self.assertEqual(features, {})
 
 
 class TestExtractCaisrEvents(unittest.TestCase):
+    """New signature: extract_caisr_events(caisr_data); each channel uses its OWN
+    native duration (len / sfreq)."""
+
     def test_empty_dict_returns_empty(self):
-        features = extract_caisr_events({}, sfreq=2)
+        features = extract_caisr_events({})
         self.assertEqual(features, {})
 
-    def test_arousal_index_computed_correctly(self):
-        sfreq = 2
-        n = sfreq * 3600  # 1 hour
-        # 3 arousal events: 3 rising edges from 0→1
-        signal = np.zeros(n)
-        for onset in [100, 500, 1000]:
-            signal[onset:onset + 10] = 1.0
-        features = extract_caisr_events({'arousal_caisr': signal}, sfreq=sfreq)
-        self.assertIn('Arousal_Index', features)
-        # 3 events / 1 hour = 3.0
-        self.assertAlmostEqual(features['Arousal_Index'], 3.0, places=1)
+    def test_each_channel_uses_its_own_native_denominator(self):
+        """resp @1 Hz and arousal @2 Hz have the SAME array length but different
+        durations, so the index denominators must differ per channel."""
+        n = 7200  # same length for both channels
+        resp = np.zeros(n)      # @1 Hz -> 2 h recording
+        for onset in range(700, 11 * 700, 700):   # 10 apnea events (rising edges)
+            resp[onset:onset + 5] = 1.0
+        arousal = np.zeros(n)   # @2 Hz -> 1 h recording
+        for onset in range(1000, 7 * 1000, 1000):  # 6 arousals (rising edges)
+            arousal[onset:onset + 5] = 1.0
+
+        feats = extract_caisr_events(_native({
+            'resp_caisr': (resp, 1.0),      # duration = 7200/1/3600 = 2 h
+            'arousal_caisr': (arousal, 2.0),  # duration = 7200/2/3600 = 1 h
+        }))
+        # AHI = 10 events / 2 h = 5.0 ; Arousal_Index = 6 / 1 h = 6.0.
+        self.assertAlmostEqual(feats['AHI'], 5.0, places=6)
+        self.assertAlmostEqual(feats['Arousal_Index'], 6.0, places=6)
+
+    def test_real_s0001_ahi(self):
+        """REGRESSION (master gives AHI≈1447 via the file-max denominator): the
+        per-channel resp@1 Hz denominator yields the correct ~42.87/h."""
+        caisr = read_caisr_annotations(_S0001)
+        feats = extract_caisr_events(caisr)
+        self.assertAlmostEqual(feats['AHI'], 42.87, places=1)
 
     def test_missing_event_key_produces_no_feature(self):
-        n = 2 * 3600
-        features = extract_caisr_events({'stage_caisr': np.zeros(n)}, sfreq=2)
-        self.assertNotIn('Arousal_Index', features)
-        self.assertNotIn('AHI', features)
+        feats = extract_caisr_events(_native({'stage_caisr': (np.zeros(900), 1.0 / 30.0)}))
+        self.assertNotIn('Arousal_Index', feats)
+        self.assertNotIn('AHI', feats)
+
+    def test_zero_length_event_channel_is_skipped(self):
+        """Defensive: a zero-duration channel (empty array) yields no index and
+        does not divide by zero — the reader normally prevents this, but the
+        feature fn must be safe if called directly."""
+        feats = extract_caisr_events(_native({'resp_caisr': (np.array([]), 1.0)}))
+        self.assertNotIn('AHI', feats)
 
 
 class TestExtractDemographicFeatures(unittest.TestCase):
@@ -281,31 +367,23 @@ class TestExtractDemographicFeatures(unittest.TestCase):
 
 
 class TestGetAllFeaturesWithCaisr(unittest.TestCase):
-    """Verify that caisr_data triggers the caisr extraction branches."""
+    """get_all_features emits CAISR features from the native-rate dict, and
+    degrades to physio-only when caisr_data is None — with NO caisr_sfreq arg."""
 
-    def test_with_caisr_data_includes_architecture_and_probs(self):
-        sfreq_physio, sfreq_caisr = 10, 2
-        ratio = sfreq_physio // sfreq_caisr
-        n_per_stage = 200
-        stages = np.concatenate([
-            np.full(n_per_stage, 3), np.full(n_per_stage, 2), np.full(n_per_stage, 0),
-        ])
-        n_physio = len(stages) * ratio
+    def test_with_native_caisr_data_includes_architecture_probs_events(self):
+        caisr = read_caisr_annotations(_S0001)
         rng = np.random.default_rng(1)
-        physio_data = rng.standard_normal((1, n_physio)) * 1e-5
-        caisr_data = {
-            'stage_caisr': stages,
-            'alpha_caisr_prob': rng.uniform(0, 1, len(stages)),
-        }
+        physio_data = rng.standard_normal((1, 1000)) * 1e-5
         features = get_all_features(
-            physio_data, ['SPO2'],
-            caisr_data, list(caisr_data.keys()),
-            _make_demo(),
+            physio_data, ['SPO2'], caisr, list(caisr.keys()), _make_demo(),
         )
-        # Architecture features come from caisr_data branch
+        # Architecture + probs + events all come from the caisr_data branch.
         self.assertIn('TST_hours', features)
         self.assertIn('Sleep_Efficiency', features)
-        self.assertIn('mean_alpha_caisr_prob', features)
+        self.assertIn('mean_caisr_prob_w', features)
+        self.assertIn('AHI', features)
+        # Correct value threads through the orchestrator, not just the unit fn.
+        self.assertAlmostEqual(features['Sleep_Efficiency'], 0.7913, places=4)
 
     def test_without_caisr_data_skips_architecture(self):
         rng = np.random.default_rng(2)
