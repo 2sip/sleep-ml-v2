@@ -31,10 +31,10 @@ import sys
 
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
+from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.metrics import f1_score, roc_auc_score
-from sklearn.model_selection import LeaveOneGroupOut, cross_val_score
+from sklearn.model_selection import LeaveOneGroupOut
 from sklearn.preprocessing import QuantileTransformer
 
 # ---------------------------------------------------------------------------
@@ -89,6 +89,18 @@ def apply_global_qt(raw_df: pd.DataFrame, global_qt: QuantileTransformer) -> pd.
     )
 
 
+def _impute_for_linear(frame: pd.DataFrame, medians: pd.Series) -> pd.DataFrame:
+    """Median-fill for the NaN-intolerant estimators only (mirrors team_code.py).
+
+    QuantileTransformer and the final HistGradientBoostingClassifier pass NaN
+    through natively, so missing features reach the classifier as NaN. Ridge (BAI)
+    and LogisticRegression (ABD LOSO probe) raise on NaN, so their inputs are
+    median-filled here. `medians` MUST come from the training fold only (no
+    leakage); a column absent from medians (or all-NaN) falls back to 0.
+    """
+    return frame.fillna(medians).fillna(0.0)
+
+
 def adversarial_biomarker_discovery(
     X_norm: pd.DataFrame,
     y: pd.Series,
@@ -121,36 +133,26 @@ def adversarial_biomarker_discovery(
 
     logo = LeaveOneGroupOut()
 
-    # --- Ban features that predict site identity ---
-    # Chance-relative threshold: ban if accuracy exceeds max site frequency + margin.
-    # Matches team_code.py ABD logic exactly (no absolute 0.45 floor).
-    max_class_freq = sites.value_counts(normalize=True).max()
-    ban_threshold_actual = max_class_freq + 0.05
-
-    banned = set()
-    for col in numeric_cols:
-        score = np.mean(cross_val_score(
-            RandomForestClassifier(n_estimators=10, max_depth=3, random_state=42),
-            X_norm[[col]], sites, cv=3,
-        ))
-        if score > ban_threshold_actual:
-            banned.add(col)
-
-    # --- LOSO feature selection ---
-    candidate_cols = [c for c in numeric_cols if c not in banned]
+    # Site-predictability ban REMOVED to mirror team_code.py (PR-7): it was a
+    # measured no-op under per-site QT and structurally blind to unseen-site shift;
+    # its intent is subsumed by the LOSO AUROC filter below. Impute for the
+    # NaN-intolerant LogisticRegression probe (features carry NaN post-PR-2).
+    medians = X_norm.median()
+    X_imp = _impute_for_linear(X_norm, medians)
+    candidate_cols = list(numeric_cols)
     col_scores: dict[str, float] = {}
 
     for col in candidate_cols:
         if age_stratified and ages is not None:
             # Compute age-stratified AUROC across LOSO folds
             bin_aucs: list[list[float]] = [[] for _ in AGE_BINS]
-            for tr, val in logo.split(X_norm, y, sites):
+            for tr, val in logo.split(X_imp, y, sites):
                 if len(np.unique(y.iloc[val])) < 2:
                     continue
                 m = LogisticRegression(solver='liblinear').fit(
-                    X_norm.iloc[tr][[col]], y.iloc[tr]
+                    X_imp.iloc[tr][[col]], y.iloc[tr]
                 )
-                probs_val = m.predict_proba(X_norm.iloc[val][[col]])[:, 1]
+                probs_val = m.predict_proba(X_imp.iloc[val][[col]])[:, 1]
                 ages_val = ages[val]
                 y_val = y.iloc[val].values
                 for bi, (lo, hi) in enumerate(AGE_BINS):
@@ -163,15 +165,15 @@ def adversarial_biomarker_discovery(
             col_scores[col] = np.mean(per_bin_means) if per_bin_means else 0.0
         else:
             scores = []
-            for tr, val in logo.split(X_norm, y, sites):
+            for tr, val in logo.split(X_imp, y, sites):
                 if len(np.unique(y.iloc[val])) < 2:
                     continue
                 m = LogisticRegression(solver='liblinear').fit(
-                    X_norm.iloc[tr][[col]], y.iloc[tr]
+                    X_imp.iloc[tr][[col]], y.iloc[tr]
                 )
                 scores.append(roc_auc_score(
                     y.iloc[val],
-                    m.predict_proba(X_norm.iloc[val][[col]])[:, 1],
+                    m.predict_proba(X_imp.iloc[val][[col]])[:, 1],
                 ))
             col_scores[col] = np.mean(scores) if scores else 0.0
 
@@ -192,20 +194,28 @@ def adversarial_biomarker_discovery(
 
 
 def fit_bai(X_norm: pd.DataFrame, ages: np.ndarray, final_cols: list):
-    """Fit BAI regressor on rel_power / slowing features."""
+    """Fit BAI regressor on rel_power / slowing features.
+
+    Ridge raises on NaN -> fit on the median-imputed inputs. The training-fold
+    medians are returned so add_bai imputes the held-out fold identically.
+    """
     age_feats = [c for c in final_cols if 'rel_power' in c or 'slowing' in c]
+    medians = X_norm.median()
     if age_feats:
-        age_reg = Ridge(alpha=10.0).fit(X_norm[age_feats].to_numpy(), ages)
+        X_imp = _impute_for_linear(X_norm[age_feats], medians)
+        age_reg = Ridge(alpha=10.0).fit(X_imp.to_numpy(), ages)
     else:
         age_reg = Ridge(alpha=10.0).fit(np.zeros((len(X_norm), 1)), ages)
-    return age_reg, age_feats
+    return age_reg, age_feats, medians
 
 
-def add_bai(X: pd.DataFrame, ages: np.ndarray, age_reg, age_feats: list) -> pd.DataFrame:
-    """Return a new DataFrame with BAI column appended."""
+def add_bai(X: pd.DataFrame, ages: np.ndarray, age_reg, age_feats: list,
+            medians: pd.Series) -> pd.DataFrame:
+    """Return a new DataFrame with BAI column appended (finite; inputs imputed)."""
     X = X.copy()
     if age_feats:
-        X['BAI'] = ages - age_reg.predict(X[age_feats].to_numpy())
+        X_imp = _impute_for_linear(X[age_feats], medians)
+        X['BAI'] = ages - age_reg.predict(X_imp.to_numpy())
     else:
         X['BAI'] = 0.0
     return X
@@ -505,11 +515,11 @@ def evaluate_loso_pipeline(
 
         # Step 4: BAI
         if include_bai:
-            age_reg, age_feats = fit_bai(X_tr_norm, ages_tr, final_cols)
+            age_reg, age_feats, bai_medians = fit_bai(X_tr_norm, ages_tr, final_cols)
             if 'BAI' not in final_cols:
                 final_cols = final_cols + ['BAI']
-            X_tr_final = add_bai(X_tr_norm, ages_tr, age_reg, age_feats)
-            X_val_final = add_bai(X_val_norm, ages_val, age_reg, age_feats)
+            X_tr_final = add_bai(X_tr_norm, ages_tr, age_reg, age_feats, bai_medians)
+            X_val_final = add_bai(X_val_norm, ages_val, age_reg, age_feats, bai_medians)
         else:
             X_tr_final = X_tr_norm
             X_val_final = X_val_norm
