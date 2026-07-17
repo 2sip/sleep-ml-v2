@@ -168,9 +168,16 @@ def preprocess_edf(
             elif 'RESP' in ch_name: data[i] = apply_filters(data[i], target_sfreq, 'RESP')
             elif 'EKG' in ch_name or 'ECG' in ch_name: data[i] = apply_filters(data[i], target_sfreq, 'ECG')
             elif 'EMG' in ch_name or 'CHIN' in ch_name: data[i] = apply_filters(data[i], target_sfreq, 'EMG')
+        # Cap at duration_hrs to bound RAM/runtime, but DO NOT zero-pad shorter
+        # records. Padding to a fixed 8 h window silently corrupts every
+        # duration-normalized feature: padded zeros counted as SpO2 < 90% (T90),
+        # dragged the SpO2 normalizer median to ~0 (rejecting short records to
+        # all-NaN), diluted per-hour event rates, and filled whole quarters of the
+        # SWA-decay window with zeros. Downstream features use the true array
+        # length, so keeping the real (shorter) length makes them duration-aware.
         target_samples = int(duration_hrs * 3600 * target_sfreq)
-        if data.shape[1] > target_samples: data = data[:, :target_samples]
-        else: data = np.pad(data, ((0, 0), (0, max(0, target_samples - data.shape[1]))), mode='constant')
+        if data.shape[1] > target_samples:
+            data = data[:, :target_samples]
         return data, ch_names
     except Exception:
         return None, []
