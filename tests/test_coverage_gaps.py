@@ -10,7 +10,8 @@ Covers items the existing test files leave untested or test only by proxy:
     - _extract_patient_features does NOT call load_demographics/load_diagnoses
       (single-CSV-read invariant — demographics are passed in, not re-read).
   ML pipeline (evaluate_loso root module — the shipped importable symbols):
-    - ABD ban: a site-predictive feature is banned; a non-site-predictive
+    - ABD LOSO filter: a pure site-predictive feature is excluded by the
+      AUROC filter (NOT a ban, which was removed in PR-7); a label-carrying
       feature survives.
     - ABD zero-pass fallback: top-10 by score is returned (NOT all numeric
       cols) and a warning is emitted.
@@ -76,7 +77,7 @@ def test_extract_patient_features_does_not_reread_csvs():
 
 
 # ---------------------------------------------------------------------------
-# ABD ban: site-predictive banned, non-site-predictive survives
+# ABD LOSO filter: pure site-predictive excluded, label-carrying survives
 # ---------------------------------------------------------------------------
 
 def _make_abd_frame(n_per_site=40, seed=0):
@@ -102,9 +103,10 @@ def _make_abd_frame(n_per_site=40, seed=0):
     return pd.DataFrame(rows)
 
 
-def test_abd_bans_site_predictive_and_keeps_signal():
-    """evaluate_loso.adversarial_biomarker_discovery bans the site-predictive
-    'snitch' and retains the label-carrying 'signal'."""
+def test_abd_filter_excludes_site_predictive_and_keeps_signal():
+    """evaluate_loso.adversarial_biomarker_discovery excludes the site-predictive
+    'snitch' via the LOSO AUROC filter (the RandomForest ban was removed in PR-7)
+    and retains the label-carrying 'signal'."""
     from evaluate_loso import adversarial_biomarker_discovery
 
     df = _make_abd_frame(n_per_site=40, seed=1)
