@@ -266,6 +266,86 @@ def age_conditioned_auroc(
 
 
 # ---------------------------------------------------------------------------
+# Paired pooled-LOSO bootstrap — the ship/no-ship instrument
+# ---------------------------------------------------------------------------
+# Deciding a pipeline change by comparing two per-fold-mean AC-AUROC point
+# estimates is underpowered: per-fold SE is ~0.02-0.055 across only 3 folds, and
+# the old "improves in all 3 folds" rule is a sign test with n=3 (floor p-value
+# 0.125 — it can NEVER reach significance). Instead we pool every patient's
+# held-out prediction (each patient is predicted exactly once, when its site is
+# the validation fold) and bootstrap at the PATIENT level. For comparing two
+# pipelines we resample the SAME patient indices for both, so shared variance
+# cancels and the CI is on the paired delta (SE ~0.008 vs 0.02-0.055 unpaired).
+
+def bootstrap_ac_auroc(
+    y: np.ndarray,
+    prob: np.ndarray,
+    ages: np.ndarray,
+    n_boot: int = 2000,
+    seed: int = 42,
+    alpha: float = 0.05,
+) -> tuple[float, float, float]:
+    """Pooled AC-AUROC with a patient-level bootstrap CI.
+
+    Returns (point_estimate, ci_low, ci_high). Resamples patients with
+    replacement; each replicate recomputes AC-AUROC via age_conditioned_auroc so
+    the metric definition matches the fold-level reporting exactly.
+    """
+    y = np.asarray(y); prob = np.asarray(prob); ages = np.asarray(ages)
+    point, _ = age_conditioned_auroc(y, prob, ages)
+    rng = np.random.default_rng(seed)
+    n = len(y)
+    boot = []
+    for _ in range(n_boot):
+        idx = rng.integers(0, n, n)
+        val, _ = age_conditioned_auroc(y[idx], prob[idx], ages[idx])
+        if not np.isnan(val):
+            boot.append(val)
+    if not boot:
+        return point, np.nan, np.nan
+    lo = float(np.percentile(boot, 100 * alpha / 2))
+    hi = float(np.percentile(boot, 100 * (1 - alpha / 2)))
+    return point, lo, hi
+
+
+def paired_bootstrap_delta(
+    y: np.ndarray,
+    prob_a: np.ndarray,
+    prob_b: np.ndarray,
+    ages: np.ndarray,
+    n_boot: int = 2000,
+    seed: int = 42,
+    alpha: float = 0.05,
+) -> tuple[float, float, float]:
+    """Paired bootstrap CI of the AC-AUROC delta (config A minus config B).
+
+    Both configs' pooled predictions must be aligned to the SAME patients
+    (identical y/ages). Each replicate uses ONE resample of patient indices for
+    both configs, so the pairing cancels shared variance. Ship a change iff the
+    returned CI excludes 0. Returns (delta_point, ci_low, ci_high).
+    """
+    y = np.asarray(y); ages = np.asarray(ages)
+    prob_a = np.asarray(prob_a); prob_b = np.asarray(prob_b)
+    a_pt, _ = age_conditioned_auroc(y, prob_a, ages)
+    b_pt, _ = age_conditioned_auroc(y, prob_b, ages)
+    point = a_pt - b_pt
+    rng = np.random.default_rng(seed)
+    n = len(y)
+    boot = []
+    for _ in range(n_boot):
+        idx = rng.integers(0, n, n)
+        va, _ = age_conditioned_auroc(y[idx], prob_a[idx], ages[idx])
+        vb, _ = age_conditioned_auroc(y[idx], prob_b[idx], ages[idx])
+        if not (np.isnan(va) or np.isnan(vb)):
+            boot.append(va - vb)
+    if not boot:
+        return point, np.nan, np.nan
+    lo = float(np.percentile(boot, 100 * alpha / 2))
+    hi = float(np.percentile(boot, 100 * (1 - alpha / 2)))
+    return point, lo, hi
+
+
+# ---------------------------------------------------------------------------
 # Frozen-probability baseline (uses demographics.csv directly)
 # ---------------------------------------------------------------------------
 
@@ -324,6 +404,7 @@ def evaluate_loso_pipeline(
     use_age_stratified_selection: bool = False,
     include_bai: bool = True,
     use_percentile_threshold: bool = False,
+    dump_pooled: str = None,
 ) -> tuple[float, float, float]:
     """
     Full LOSO evaluation re-running the pipeline per fold.
@@ -373,6 +454,9 @@ def evaluate_loso_pipeline(
     fold_raw_aurocs = []
     fold_ac_aurocs = []
     fold_fmeasures = []
+    # Pooled held-out predictions (each patient predicted once, as its own fold's
+    # validation set) for the patient-level bootstrap CI.
+    pooled_prob, pooled_y, pooled_ages = [], [], []
 
     print('\n' + '=' * 60)
     print('LOSO EVALUATION — FULL PIPELINE RE-RUN')
@@ -452,6 +536,10 @@ def evaluate_loso_pipeline(
         )
         fmeasure = f1_score(y_val, val_preds, zero_division=0)
 
+        pooled_prob.append(np.asarray(val_probs))
+        pooled_y.append(np.asarray(y_val.values))
+        pooled_ages.append(np.asarray(ages_val))
+
         fold_raw_aurocs.append(raw_auroc)
         if not np.isnan(ac_auroc):
             fold_ac_aurocs.append(ac_auroc)
@@ -475,6 +563,18 @@ def evaluate_loso_pipeline(
     print(f'  Mean Raw AUROC   : {mean_raw:.4f}')
     print(f'  Mean AC AUROC    : {mean_ac:.4f}')
     print(f'  Mean F-measure   : {mean_f:.4f}')
+
+    # Pooled AC-AUROC with a patient-level bootstrap 95% CI — the honest instrument.
+    # The per-fold means above are individually underpowered (SE ~0.02-0.055).
+    if pooled_prob:
+        py = np.concatenate(pooled_y)
+        pp = np.concatenate(pooled_prob)
+        pa = np.concatenate(pooled_ages)
+        pooled_pt, ci_lo, ci_hi = bootstrap_ac_auroc(py, pp, pa)
+        print(f'  Pooled AC AUROC  : {pooled_pt:.4f}  95% CI [{ci_lo:.4f}, {ci_hi:.4f}]  (n={len(py)})')
+        if dump_pooled:
+            np.savez(dump_pooled, y=py, prob=pp, ages=pa)
+            print(f'  Pooled predictions dumped -> {dump_pooled}')
     print('=' * 60)
 
     return mean_raw, mean_ac, mean_f
@@ -493,7 +593,7 @@ def get_parser():
         )
     )
     p.add_argument(
-        '--data_folder', required=True,
+        '--data_folder', required=False, default=None,
         help=(
             'Folder containing demographics.csv with columns: '
             'BidsFolder, SiteID, Age, Cognitive_Impairment, '
@@ -526,11 +626,46 @@ def get_parser():
                    help='Run without BAI (Task 5 ablation).')
     p.add_argument('--use_percentile_threshold', action='store_true',
                    help='Use 93rd-percentile threshold on training probs (Task 6).')
+    p.add_argument('--dump_pooled', type=str, default=None,
+                   help='Save pooled held-out predictions (.npz) for a paired comparison.')
+    p.add_argument('--compare', nargs=2, metavar=('A.npz', 'B.npz'), default=None,
+                   help='Compare two pooled-prediction dumps: paired bootstrap CI of '
+                        'the AC-AUROC delta (A - B). Ship A over B iff the CI excludes 0.')
     return p
+
+
+def _run_compare(a_path: str, b_path: str) -> None:
+    """Paired pooled-LOSO bootstrap comparison of two dumped configs."""
+    a = np.load(a_path); b = np.load(b_path)
+    if not (np.array_equal(a['y'], b['y']) and np.allclose(a['ages'], b['ages'])):
+        print('ERROR: the two dumps are not aligned to the same patients '
+              '(y/ages differ). A paired comparison requires identical cohorts.',
+              file=sys.stderr)
+        sys.exit(1)
+    a_pt, a_lo, a_hi = bootstrap_ac_auroc(a['y'], a['prob'], a['ages'])
+    b_pt, b_lo, b_hi = bootstrap_ac_auroc(b['y'], b['prob'], b['ages'])
+    d, d_lo, d_hi = paired_bootstrap_delta(a['y'], a['prob'], b['prob'], a['ages'])
+    print('=' * 60)
+    print(f'  A  AC-AUROC : {a_pt:.4f}  95% CI [{a_lo:.4f}, {a_hi:.4f}]')
+    print(f'  B  AC-AUROC : {b_pt:.4f}  95% CI [{b_lo:.4f}, {b_hi:.4f}]')
+    print(f'  Delta (A-B) : {d:+.4f}  95% CI [{d_lo:+.4f}, {d_hi:+.4f}]')
+    ship = (d_lo > 0)
+    hurt = (d_hi < 0)
+    verdict = 'SHIP A (CI excludes 0, positive)' if ship else \
+              'REJECT A (CI excludes 0, negative)' if hurt else \
+              'INCONCLUSIVE (CI includes 0)'
+    print(f'  Verdict     : {verdict}')
+    print('=' * 60)
 
 
 def run(args):
     import os
+    if args.compare is not None:
+        _run_compare(args.compare[0], args.compare[1])
+        return
+    if args.data_folder is None:
+        print('ERROR: --data_folder is required unless --compare is used.', file=sys.stderr)
+        sys.exit(1)
     demo_csv = os.path.join(args.data_folder, 'demographics.csv')
     if not os.path.exists(demo_csv):
         print(f'ERROR: demographics.csv not found at {demo_csv}', file=sys.stderr)
@@ -553,6 +688,7 @@ def run(args):
             use_age_stratified_selection=args.use_age_stratified,
             include_bai=not args.exclude_bai,
             use_percentile_threshold=args.use_percentile_threshold,
+            dump_pooled=args.dump_pooled,
         )
 
 
