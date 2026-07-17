@@ -127,8 +127,13 @@ def _build_record(seed=0):
     ``get_all_features``.
     """
     rng = np.random.default_rng(seed)
+    # >= 0.5 h of physio and >= 60 scored-sleep epochs so PR-5's short-record
+    # guards (SpO2 duration < 0.5 h; TST < 0.5 h) do NOT fire — this record is a
+    # realistic full night, not a truncated stub, so every extractor emits finite
+    # values under the audit. 24 sleep + 24 sleep + 24 REM = 72 sleep epochs
+    # (0.6 h TST) and 96 epochs * 30 s = 0.8 h physio.
     stages = np.concatenate([
-        np.full(6, _N3), np.full(6, _N2), np.full(6, _REM), np.full(6, _W)])
+        np.full(24, _N3), np.full(24, _N2), np.full(24, _REM), np.full(24, _W)])
     n_epochs = len(stages)
     n = n_epochs * _SAMPLES_PER_EPOCH
     t = np.arange(n) / _PHYSIO_SFREQ
