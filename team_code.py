@@ -26,10 +26,10 @@ import joblib
 import numpy as np
 import pandas as pd
 from scipy.signal import resample
-from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
+from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.metrics import roc_auc_score
-from sklearn.model_selection import LeaveOneGroupOut, cross_val_score
+from sklearn.model_selection import LeaveOneGroupOut
 from sklearn.preprocessing import QuantileTransformer
 from tqdm import tqdm
 
@@ -368,22 +368,14 @@ def train_model(data_folder, model_folder, verbose):
     robust_features = []
 
     if len(sites.unique()) > 1:
-        # A. Feature Banning: chance-relative ban
-        max_class_site_frequency = sites.value_counts(normalize=True).max()
-        effective_ban_threshold = max_class_site_frequency + 0.05
-        banned_features = []
-        for col in numeric_cols:
-            # RandomForest raises on NaN -> use the median-imputed frame for the
-            # site-predictability probe. Feature SELECTION runs on imputed data;
-            # the final classifier still sees NaN.
-            site_score = np.mean(cross_val_score(
-                RandomForestClassifier(n_estimators=10, max_depth=3, random_state=42),
-                X_norm_imp[[col]], sites, cv=3,
-            ))
-            if site_score > effective_ban_threshold:
-                banned_features.append(col)
-
-        candidate_cols = [c for c in numeric_cols if c not in banned_features]
+        # A. (removed) Site-predictability ban. It was a measured no-op — removing
+        # it produced bit-identical feature selection — AND it is structurally
+        # blind to the failure that matters: it measures predictability ACROSS THE
+        # THREE TRAINING SITES, so it cannot see a feature that only shifts at an
+        # unseen test site (the ethnicity case, GROUND_TRUTH §10b). Its intent —
+        # exclude features that are pure site fingerprints — is subsumed by filter
+        # B: a pure site fingerprint cannot reach pooled LOSO AUROC > 0.51 for CI.
+        candidate_cols = list(numeric_cols)
 
         # B. Pooled LOSO AUROC > 0.51
         col_scores = {}

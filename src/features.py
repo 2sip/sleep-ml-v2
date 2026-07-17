@@ -348,37 +348,6 @@ def extract_caisr_events(caisr_data):
     features[feat_name] = np.sum(events) / duration_hrs
   return features
 
-def _get_standardized_race(data, headers):
-  """Maps raw race string to one of: White, Black, Asian, Others, Unavailable."""
-  race_raw = str(data.get(headers['race'], '')).lower()
-  if any(w in race_raw for w in ['white', 'caucasian']):
-    return 'White'
-  if any(w in race_raw for w in ['black', 'african american']):
-    return 'Black'
-  if 'asian' in race_raw:
-    return 'Asian'
-  unavailable = ['unknown', 'unavailable', 'declined', 'unreported', 'nan',
-                 'none', 'not specified', 'prefer not to say']
-  if not race_raw.strip() or any(w == race_raw or w in race_raw for w in unavailable):
-    return 'Unavailable'
-  return 'Others'
-
-
-def _get_standardized_ethnicity(data, headers):
-  """Maps raw ethnicity string to one of: Hispanic, Not Hispanic, Unavailable."""
-  ethnic_raw = str(data.get(headers['ethnicity'], '')).lower().strip()
-  not_hispanic = ['not hispanic', 'non-hispanic', 'non hispanic', 'not latino', 'non-latino']
-  if any(w in ethnic_raw for w in not_hispanic):
-    return 'Not Hispanic'
-  if 'hispanic' in ethnic_raw or 'latino' in ethnic_raw:
-    return 'Hispanic'
-  unavailable = ['unknown', 'unavailable', 'declined', 'unreported', 'nan',
-                 'none', 'not specified', 'prefer not to say']
-  if not ethnic_raw or any(w == ethnic_raw or w in ethnic_raw for w in unavailable):
-    return 'Unavailable'
-  return 'Unavailable'
-
-
 def extract_demographic_features(demographics):
   """
   Extracts a safe, explicitly-named set of demographic predictors.
@@ -387,25 +356,25 @@ def extract_demographic_features(demographics):
   (Time_to_Event, Time_to_Last_Visit), the label (Cognitive_Impairment), and
   all identifiers (SiteID, BidsFolder, SessionID) are never included.
 
+  Race and ethnicity are deliberately EXCLUDED. The metric is age-conditioned
+  AUROC and the hidden sites differ from training: measured, all three training
+  sites are ~90% "Not Hispanic" while the test site I0007 is 0/10 "Not Hispanic"
+  and 70% "Unavailable" (p ~= 6e-10 under the training rate). ABD's site-ban is
+  structurally blind to this because it only measures site-predictability ACROSS
+  TRAINING SITES, where ethnicity looks invariant. Whatever CI risk the model
+  attaches to a rare training category would then be applied to most of the test
+  set. Sex is retained (no comparable measured train/test shift).
+
   Uses the typed accessors from helper_code so the extraction logic is not
   duplicated here.
   """
   # Import here to keep src/features.py usable as a standalone module during
   # unit tests that mock helper_code, while still resolving correctly at
   # runtime when the challenge root is on sys.path.
-  from helper_code import load_sex, HEADERS
+  from helper_code import load_sex
 
   feats = {}
-  feats['demo_sex_male']         = 1.0 if load_sex(demographics) == 'Male' else 0.0
-
-  race = _get_standardized_race(demographics, HEADERS)
-  feats['demo_race_white']       = 1.0 if race == 'White' else 0.0
-  feats['demo_race_black']       = 1.0 if race == 'Black' else 0.0
-  feats['demo_race_asian']       = 1.0 if race == 'Asian' else 0.0
-
-  ethnicity = _get_standardized_ethnicity(demographics, HEADERS)
-  feats['demo_ethnicity_hispanic'] = 1.0 if ethnicity == 'Hispanic' else 0.0
-
+  feats['demo_sex_male'] = 1.0 if load_sex(demographics) == 'Male' else 0.0
   return feats
 
 

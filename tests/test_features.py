@@ -360,44 +360,55 @@ class TestExtractCaisrEvents(unittest.TestCase):
 
 
 class TestExtractDemographicFeatures(unittest.TestCase):
-    def test_race_white_caucasian(self):
-        for race in ['White', 'Caucasian', 'white']:
-            feats = extract_demographic_features(_make_demo(race=race))
-            self.assertEqual(feats['demo_race_white'], 1.0, msg=f'race={race!r}')
+    """PR-7 contract: extract_demographic_features emits ONLY demo_sex_male.
 
-    def test_race_black(self):
-        for race in ['Black', 'African American']:
-            feats = extract_demographic_features(_make_demo(race=race))
-            self.assertEqual(feats['demo_race_black'], 1.0, msg=f'race={race!r}')
+    Race and ethnicity were removed because the metric is age-conditioned AUROC
+    and the hidden test site differs from training on ethnicity (all three
+    training sites ~90% "Not Hispanic"; test site I0007 0/10 "Not Hispanic",
+    70% "Unavailable", p~=6e-10). The model would apply a rare-training-category
+    risk to a test set dominated by a category it barely saw. Sex is kept (no
+    comparable measured train/test shift). The old _get_standardized_race /
+    _get_standardized_ethnicity helpers are deleted, so the prior race/ethnicity
+    tests are genuinely obsolete and are replaced by the contract below.
+    """
 
-    def test_race_asian(self):
-        feats = extract_demographic_features(_make_demo(race='Asian American'))
-        self.assertEqual(feats['demo_race_asian'], 1.0)
+    def test_returns_exactly_sex_male_key(self):
+        """The ONLY key emitted is demo_sex_male — even when race/ethnicity are
+        populated in the input dict, no other feature is produced."""
+        feats = extract_demographic_features(
+            _make_demo(race='White', ethnicity='Hispanic'))
+        self.assertEqual(set(feats.keys()), {'demo_sex_male'})
 
-    def test_race_others(self):
-        # Neither white/black/asian nor unavailable → 'Others' → all race flags 0
-        feats = extract_demographic_features(_make_demo(race='Native American'))
-        self.assertEqual(feats['demo_race_white'], 0.0)
-        self.assertEqual(feats['demo_race_black'], 0.0)
-        self.assertEqual(feats['demo_race_asian'], 0.0)
+    def test_sex_male_encoding(self):
+        """demo_sex_male is 1.0 for Male and 0.0 otherwise."""
+        from helper_code import HEADERS
+        male = _make_demo()
+        male[HEADERS['sex']] = 'Male'
+        self.assertEqual(
+            extract_demographic_features(male)['demo_sex_male'], 1.0)
+        for sex in ('Female', 'Unknown', ''):
+            demo = _make_demo()
+            demo[HEADERS['sex']] = sex
+            self.assertEqual(
+                extract_demographic_features(demo)['demo_sex_male'], 0.0,
+                msg=f'sex={sex!r}')
 
-    def test_race_unavailable(self):
-        for race in ['Unknown', 'Unavailable', '', 'Prefer not to say']:
-            feats = extract_demographic_features(_make_demo(race=race))
-            self.assertEqual(feats['demo_race_white'], 0.0, msg=f'race={race!r}')
-
-    def test_ethnicity_hispanic(self):
-        feats = extract_demographic_features(_make_demo(ethnicity='Hispanic'))
-        self.assertEqual(feats['demo_ethnicity_hispanic'], 1.0)
-
-    def test_ethnicity_not_hispanic(self):
-        for eth in ['Not Hispanic', 'Non-Hispanic', 'non hispanic']:
-            feats = extract_demographic_features(_make_demo(ethnicity=eth))
-            self.assertEqual(feats['demo_ethnicity_hispanic'], 0.0, msg=f'eth={eth!r}')
-
-    def test_ethnicity_unavailable(self):
-        feats = extract_demographic_features(_make_demo(ethnicity='Unknown'))
-        self.assertEqual(feats['demo_ethnicity_hispanic'], 0.0)
+    def test_no_race_or_ethnicity_key_ever_emitted(self):
+        """REGRESSION for the PR-7 removal (fails on master, which emits
+        demo_race_white/black/asian and demo_ethnicity_hispanic): NO key
+        starting with demo_race or demo_ethnicity may appear, across every
+        race/ethnicity input value the old helpers mapped to a positive flag."""
+        for race in ('White', 'Black', 'Asian American', 'Native American',
+                     'Unknown', ''):
+            for eth in ('Hispanic', 'Not Hispanic', 'Unknown', ''):
+                feats = extract_demographic_features(
+                    _make_demo(race=race, ethnicity=eth))
+                offenders = [k for k in feats
+                             if k.startswith('demo_race')
+                             or k.startswith('demo_ethnicity')]
+                self.assertEqual(
+                    offenders, [],
+                    msg=f'race={race!r} eth={eth!r} emitted {offenders}')
 
 
 class TestGetAllFeaturesWithCaisr(unittest.TestCase):
