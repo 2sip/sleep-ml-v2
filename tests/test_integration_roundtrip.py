@@ -417,14 +417,20 @@ def test_run_model_backward_compat_missing_new_keys():
 # Section 5: ABD with non-degenerate (mixed site-label) data
 # ---------------------------------------------------------------------------
 
-def test_abd_selects_label_correlated_and_bans_site_correlated():
+def test_abd_selects_label_correlated_and_excludes_pure_site_feature():
     """ABD on non-degenerate data: 'good_feat' (label-correlated) is selected;
-    'site_feat' (perfectly site-encoded) is banned.
+    'site_feat' (perfectly site-encoded, NO CI signal) is excluded.
 
-    _make_collected_data produces perfect site↔label correlation so ABD always
-    falls through to the top-10 fallback. _make_mixed_site_data gives mixed
-    labels within every site so LOSO folds are never single-class and the
-    LR fitting path (lines 262-270) actually executes.
+    PR-7 removed the RandomForest site-predictability ban from team_code. A pure
+    site fingerprint like 'site_feat' now reaches the LOSO AUROC filter (filter
+    B) as any other candidate — and is excluded there because it cannot beat
+    chance (>0.51) on CI in a held-out site. This test therefore passes both
+    before and after the removal (it does not distinguish the two); the
+    fail-on-master regression for the removal is
+    test_ban_removal_keeps_site_confounded_ci_feature below.
+
+    _make_mixed_site_data gives mixed labels within every site so LOSO folds are
+    never single-class and the LR fitting path actually executes.
     """
     import team_code
 
@@ -437,8 +443,95 @@ def test_abd_selects_label_correlated_and_bans_site_correlated():
         f"Expected label-correlated 'good_feat' to be ABD-selected; got: {selected}"
     )
     assert 'site_feat' not in selected, (
-        f"Expected site-correlated 'site_feat' to be banned; features: {selected}"
+        f"Expected pure site feature 'site_feat' excluded by LOSO filter B; "
+        f"features: {selected}"
     )
+
+
+def _make_site_confounded_ci_data(n_per_site=6, n_sites=3, seed=10):
+    """Data with a feature that is a STRONG site predictor AND carries genuine
+    CI signal.
+
+    'confounded_feat' = 3*label + 10*site_index + noise:
+      - the 10*site_index offset makes it near-perfectly predict SITE, so the
+        removed RandomForest ban would flag and DROP it on master;
+      - the 3*label term makes it separate CI *within* each site, so filter B's
+        LOSO AUROC (rank-based, invariant to the per-fold offset) keeps it.
+
+    Small sites (n_per_site < 10) all route through the GLOBAL QuantileTransformer,
+    which preserves the cross-site offset — this is what lets the old ban actually
+    fire on master. (Per-site QT would normalize the offset away and make the ban
+    inert.) 'good_feat' is a clean label feature; 'noise_feat' is pure noise.
+    """
+    rng = np.random.default_rng(seed)
+    site_names = [f'S{i}' for i in range(n_sites)]
+    X_list, y_list, site_list, age_list = [], [], [], []
+    for s_idx in range(n_sites):
+        for k in range(n_per_site):
+            label = k % 2
+            X_list.append({
+                'confounded_feat': 3.0 * label + 10.0 * s_idx + rng.normal(0, 0.1),
+                'good_feat': float(label) + rng.normal(0, 0.2),
+                'noise_feat': rng.normal(0, 1.0),
+            })
+            y_list.append(label)
+            site_list.append(site_names[s_idx])
+            age_list.append(65.0 + rng.uniform(-5, 5))
+    return X_list, y_list, site_list, age_list
+
+
+def test_ban_removal_keeps_site_confounded_ci_feature():
+    """REGRESSION for the PR-7 site-ban removal (fails on master, passes now).
+
+    'confounded_feat' is BOTH a strong site predictor and a genuine CI biomarker.
+    The removed RandomForest ban would exclude it on master purely for being
+    site-predictable — a false exclusion of real signal. With the ban gone it is
+    subject only to LOSO filter B, which keeps it (LOSO AUROC > 0.51). Verified
+    empirically: master -> features == ['good_feat', 'noise_feat'] (dropped);
+    new code -> 'confounded_feat' selected.
+
+    Also covers items 3 & 5: training completes via the LOSO filter alone with
+    no crash from the removed ban path, and run_model returns a valid
+    (bool, float) end-to-end after the removal.
+    """
+    import team_code
+    from helper_code import HEADERS
+
+    collected = _make_site_confounded_ci_data()
+    with tempfile.TemporaryDirectory() as tmp:
+        model_dict, _, data_folder = _train_on_synthetic(tmp, collected)
+
+        selected = model_dict['features']
+        assert 'confounded_feat' in selected, (
+            "PR-7 regression: a site-predictive BUT CI-carrying feature must "
+            "survive (filter B), not be dropped by the removed ban; "
+            f"features: {selected}"
+        )
+
+        # Item 5: the removal did not break selection/fallbacks — run_model
+        # still returns a valid (bool, float) end to end.
+        record = {
+            HEADERS['bids_folder']: 'sub-000',
+            HEADERS['site_id']: 'S0',
+            HEADERS['session_id']: 1,
+        }
+
+        def _fake_demo(path, p_id, ses_id):
+            return {HEADERS['age']: 65.0}
+
+        feats = {'confounded_feat': 8.0, 'good_feat': 0.9, 'noise_feat': 0.1}
+        with patch('team_code.os.path.exists', side_effect=_edf_paths_exist), \
+             patch('team_code.read_caisr_annotations', return_value=None), \
+             patch('team_code.load_demographics', side_effect=_fake_demo), \
+             patch('team_code.preprocess_edf',
+                   return_value=(np.zeros((6, 100)), ['C3-M2'])), \
+             patch('team_code.get_all_features', return_value=feats):
+            pred, prob = team_code.run_model(
+                model_dict, record, data_folder, verbose=False)
+
+    assert isinstance(pred, bool)
+    assert isinstance(prob, float)
+    assert 0.0 <= prob <= 1.0
 
 
 def test_train_model_bai_zero_when_no_age_feats():

@@ -51,36 +51,45 @@ class TestLeakage(unittest.TestCase):
             )
 
     def test_extract_demographic_features_safe_fields_present(self):
-        """extract_demographic_features must include the intended safe predictors.
+        """extract_demographic_features must include only the intended safe
+        predictor (demo_sex_male) and leak no forbidden or site-varying field.
 
-        demo_age and demo_bmi are intentionally excluded: both are continuous
-        variables whose absolute values vary across sites (older/heavier cohorts
-        at some sites vs. others), creating Simpson's Paradox when the gradient
-        differs between train and validation sites.  Age enters the model only
-        via BAI (brain-age index = actual_age - Ridge-predicted_age).  BMI
-        signal is captured indirectly via respiratory and SpO2 features
-        (AHI, SpO2 dips) which are the physiological consequence of obesity.
-        Categorical demographics (sex, race, ethnicity) encode biological
-        differences rather than continuous site-varying gradients, so they
-        are retained.
+        demo_age and demo_bmi are excluded: both are continuous variables whose
+        absolute values vary across sites, creating Simpson's Paradox when the
+        gradient differs between train and validation sites. Age enters the
+        model only via BAI (brain-age index = actual_age - Ridge-predicted_age);
+        BMI signal is captured indirectly via respiratory and SpO2 features.
+
+        Race and ethnicity were REMOVED in PR-7: the metric is age-conditioned
+        AUROC and the hidden test site differs from training on ethnicity (all
+        three training sites ~90% "Not Hispanic"; test site I0007 0/10, p~=6e-10).
+        Sex is retained (no comparable measured train/test shift).
         """
         from src.features import extract_demographic_features
 
         feats = extract_demographic_features(DEMO_WITH_LEAKY_COLS)
 
-        for key in ('demo_sex_male',
-                    'demo_race_white', 'demo_race_black', 'demo_race_asian',
-                    'demo_ethnicity_hispanic'):
-            self.assertIn(key, feats, f"Expected safe key '{key}' missing.")
+        # The one retained safe predictor.
+        self.assertIn('demo_sex_male', feats, "Expected safe key 'demo_sex_male'.")
+        self.assertEqual(feats['demo_sex_male'], 1.0)  # DEMO row is Male
 
+        # Core intent (unchanged): NO forbidden survival/identity key leaks in.
+        for col in FORBIDDEN_COLS:
+            self.assertNotIn(
+                col, feats,
+                f"Forbidden column '{col}' leaked into demographic features.")
+
+        # Continuous site-varying confounders stay out.
         for absent in ('demo_age', 'demo_bmi'):
             self.assertNotIn(absent, feats,
                              f"{absent} must not appear in demographic features "
                              f"(continuous site-varying confounder).")
-        self.assertEqual(feats['demo_sex_male'], 1.0)
-        self.assertEqual(feats['demo_race_white'], 1.0)
-        self.assertEqual(feats['demo_race_black'], 0.0)
-        self.assertEqual(feats['demo_ethnicity_hispanic'], 0.0)
+
+        # PR-7 removal: no race/ethnicity feature is emitted anymore.
+        for key in feats:
+            self.assertFalse(
+                key.startswith('demo_race') or key.startswith('demo_ethnicity'),
+                f"Removed demographic feature '{key}' must not be emitted.")
 
     def test_get_all_features_no_forbidden_keys(self):
         """End-to-end: get_all_features must not expose any forbidden column."""
