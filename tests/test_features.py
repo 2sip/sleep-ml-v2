@@ -93,8 +93,10 @@ class TestExtractSpo2Features(unittest.TestCase):
         self.assertEqual(features, {})
 
     def test_spo2_channel_produces_expected_keys(self):
-        sfreq = 10
-        n = 600
+        # PR-5: record must clear the 0.5 h duration guard, else all keys are NaN.
+        # sfreq=1, n=3600 → exactly 1 h of finite SpO2.
+        sfreq = 1
+        n = 3600
         signal = np.full(n, 0.95)  # in [0,1] → rescaled to 95
         data = signal.reshape(1, -1)
         features = extract_spo2_features(data, sfreq, ['SPO2'])
@@ -105,26 +107,33 @@ class TestExtractSpo2Features(unittest.TestCase):
         # Mean should be ~95 after rescaling
         self.assertAlmostEqual(features['SPO2_mean'], 95.0, places=1)
 
-    def test_spo2_t90_nonzero_when_signal_dips_below_90(self):
-        sfreq = 10
-        n = 600
+    def test_spo2_t90_is_fraction_below_90(self):
+        # PR-5: T90 is now a duration-invariant FRACTION of finite samples below
+        # 90 %, not raw minutes. 360 of 3600 samples < 90 → T90 == 0.10.
+        sfreq = 1
+        n = 3600
         signal = np.full(n, 0.95)
-        signal[100:200] = 0.85  # 100 samples below 90 after ×100
+        signal[:360] = 0.85  # 10 % of samples below 90 after ×100
         data = signal.reshape(1, -1)
         features = extract_spo2_features(data, sfreq, ['SPO2'])
-        # T90 = 100 / (sfreq * 60) = 100/600 > 0
         self.assertGreater(features['SPO2_T90'], 0.0)
+        self.assertAlmostEqual(features['SPO2_T90'], 0.10, places=6)
+        # A fraction, never minutes: bounded to [0, 1].
+        self.assertLessEqual(features['SPO2_T90'], 1.0)
 
     def test_spo2_odi_nonzero_when_drops_present(self):
-        sfreq = 10
-        n = 600
+        # Realistic smooth trace (flat 95 % baseline with brief 91 % dips), long
+        # enough to clear the 0.5 h guard. 3 desaturation drops > 3 points present.
+        sfreq = 1
         signal = np.concatenate([
-            np.full(200, 95.0), np.full(5, 91.0), np.full(195, 95.0),
-            np.full(5, 91.0), np.full(195, 95.0),
-        ])  # 2 drops > 3 percentage points → 2 rising edges in diff
+            np.full(1200, 95.0), np.full(30, 91.0),
+            np.full(1200, 95.0), np.full(30, 91.0),
+            np.full(1200, 95.0), np.full(30, 91.0),
+            np.full(1080, 95.0),
+        ])  # 4770 samples ≈ 1.3 h; 3 drops > 3 percentage points
         data = signal.reshape(1, -1)
         features = extract_spo2_features(data, sfreq, ['SPO2'])
-        # Mean is ~95 → not rescaled (already > 1.0); ODI counts drops
+        # Mean is ~95 → not rescaled (already > 1.0); ODI counts drops per hour.
         self.assertGreater(features['SPO2_ODI_approx'], 0.0)
 
 

@@ -262,30 +262,32 @@ class TestSpo2Normalizer(unittest.TestCase):
         # A zeroed / negative trace has no plausible SpO2 scale.
         self.assertIsNone(_normalize_spo2_scale(np.zeros(500)))
 
+    # All four use sfreq=1, n=3600 (1 h) so the tested behaviour is the SCALE
+    # decision, not the PR-5 short-record (< 0.5 h) duration guard.
     def test_extract_spo2_emits_exactly_four_keys_when_accepted(self):
-        signal = np.full(600, 0.95)  # fraction -> x100 -> 95 %
-        feats = extract_spo2_features(signal.reshape(1, -1), 10, ['SPO2'])
+        signal = np.full(3600, 0.95)  # fraction -> x100 -> 95 %
+        feats = extract_spo2_features(signal.reshape(1, -1), 1, ['SPO2'])
         self.assertEqual(set(feats), _SPO2_KEYS)
         self.assertAlmostEqual(feats['SPO2_mean'], 95.0, places=1)
         self.assertTrue(all(np.isfinite(v) for v in feats.values()))
 
     def test_extract_spo2_emits_exactly_four_nan_keys_when_rejected(self):
-        signal = np.full(600, 5000.0)  # no scale lands in [85, 100]
-        feats = extract_spo2_features(signal.reshape(1, -1), 10, ['SPO2'])
+        signal = np.full(3600, 5000.0)  # no scale lands in [85, 100]
+        feats = extract_spo2_features(signal.reshape(1, -1), 1, ['SPO2'])
         # Consistent columns: same four keys, all NaN (not a different/empty set).
         self.assertEqual(set(feats), _SPO2_KEYS)
         self.assertTrue(all(np.isnan(v) for v in feats.values()))
 
     def test_extract_spo2_all_nan_signal_emits_four_nan_keys(self):
-        signal = np.full(600, np.nan)
-        feats = extract_spo2_features(signal.reshape(1, -1), 10, ['SPO2'])
+        signal = np.full(3600, np.nan)
+        feats = extract_spo2_features(signal.reshape(1, -1), 1, ['SPO2'])
         self.assertEqual(set(feats), _SPO2_KEYS)
         self.assertTrue(all(np.isnan(v) for v in feats.values()))
 
     def test_microvolt_scale_threads_through_extract(self):
         # End-to-end: a uV-tagged SaO2 trace (~9.4e-5) is rescaled to percent.
-        signal = np.full(600, 9.4e-5)
-        feats = extract_spo2_features(signal.reshape(1, -1), 10, ['SPO2'])
+        signal = np.full(3600, 9.4e-5)
+        feats = extract_spo2_features(signal.reshape(1, -1), 1, ['SPO2'])
         self.assertEqual(set(feats), _SPO2_KEYS)
         self.assertAlmostEqual(feats['SPO2_mean'], 94.0, places=1)
 

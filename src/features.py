@@ -160,20 +160,23 @@ def extract_spo2_features(data, sfreq, ch_names):
   if signal is None:
     return {'SPO2_mean': np.nan, 'SPO2_min': np.nan,
             'SPO2_T90': np.nan, 'SPO2_ODI_approx': np.nan}
-  features['SPO2_mean'] = np.nanmean(signal)
-  features['SPO2_min'] = np.nanmin(signal)
-  # TODO(Task 7): SPO2_T90 is computed over the full padded signal length rather
-  # than the actual (non-padded) recording length. If the EDF was zero-padded to a
-  # standard epoch boundary, the denominator includes padding samples which dilutes
-  # T90 for shorter recordings. Fixing this requires propagating actual record-length
-  # metadata through preprocess_edf; deferred to a follow-up PR.
-  features['SPO2_T90'] = np.sum(signal < 90) / (sfreq * 60)
-  
-  # Calculate desaturation drops
-  diff = np.diff(signal)
-  drops = np.sum(diff < -3.0) 
+  finite = signal[np.isfinite(signal)]
+  # Guard very short recordings: rates/fractions over < 0.5 h are unreliable.
+  # (The 8 h zero-pad was removed in the preprocess step, so len(signal) is now
+  # the true recording length.)
   duration_hrs = len(signal) / (sfreq * 3600)
-  features['SPO2_ODI_approx'] = drops / duration_hrs if duration_hrs > 0 else 0
+  if finite.size == 0 or duration_hrs < 0.5:
+    return {'SPO2_mean': np.nan, 'SPO2_min': np.nan,
+            'SPO2_T90': np.nan, 'SPO2_ODI_approx': np.nan}
+  features['SPO2_mean'] = np.mean(finite)
+  features['SPO2_min'] = np.min(finite)
+  # T90 as a duration-invariant FRACTION of valid time below 90% (not raw minutes),
+  # over finite samples only — so it no longer scales with recording length or the
+  # former zero-pad.
+  features['SPO2_T90'] = np.sum(finite < 90) / finite.size
+  # Desaturation drops per hour over the TRUE recording duration.
+  drops = np.sum(np.diff(signal) < -3.0)
+  features['SPO2_ODI_approx'] = drops / duration_hrs
   return features
 
 def extract_resp_features(data, sfreq, ch_names):
@@ -302,7 +305,15 @@ def extract_sleep_architecture(caisr_data):
 
   n_sleep = int(np.isin(stages_int, list(_STAGE_SLEEP)).sum())
   # TST = scored-sleep epochs x 30 s (each epoch is a fixed 30-s window).
-  features['TST_hours'] = n_sleep * 30.0 / 3600.0
+  tst_hours = n_sleep * 30.0 / 3600.0
+  arch_keys = ['TST_hours', 'Sleep_Efficiency'] + \
+      [f'pct_{s_name}' for s_name in _STAGE_CODE]
+  # Guard very short recordings: under 0.5 h of scored sleep the macrostructure
+  # is unreliable. Emit NaN for the whole block (consistent columns) rather than
+  # a spuriously precise number.
+  if tst_hours < 0.5:
+    return {k: np.nan for k in arch_keys}
+  features['TST_hours'] = tst_hours
   features['Sleep_Efficiency'] = n_sleep / n_scored
   # Percentage of time in each stage over scored epochs (sums to 1 over scored).
   for s_name, code in _STAGE_CODE.items():

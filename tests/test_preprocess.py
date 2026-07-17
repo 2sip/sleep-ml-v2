@@ -233,18 +233,24 @@ class TestPreprocessEdfSynthetic(unittest.TestCase):
                                        duration_hrs=duration_hrs)
         self.assertEqual(data.shape[1], target_samples)
 
-    def test_pad_path(self):
-        # Signal shorter than target → padded with zeros to target_samples.
+    def test_short_record_returns_true_length_not_padded(self):
+        # PR-5 contract (regression): a record SHORTER than the duration window is
+        # returned at its TRUE length, NOT zero-padded up to target_samples. On
+        # master this padded to target_samples; here the output must equal the
+        # input length so downstream features stay duration-aware.
         target_sfreq, duration_hrs = 100, 0.01
         target_samples = int(duration_hrs * 3600 * target_sfreq)  # 3600
+        input_samples = target_samples - 200  # 3400: shorter than the window
         raw = _make_raw_array(['THORAX'], sfreq=float(target_sfreq),
-                               n_samples=target_samples - 200, seed=5)
+                               n_samples=input_samples, seed=5)
         with patch('mne.io.read_raw_edf', return_value=raw):
             data, chs = preprocess_edf('/fake.edf', target_sfreq=target_sfreq,
                                        duration_hrs=duration_hrs)
-        self.assertEqual(data.shape[1], target_samples)
-        # Last 200 samples must be zero padding
-        np.testing.assert_array_equal(data[:, -200:], 0.0)
+        # True length preserved; NOT grown to the padded target.
+        self.assertEqual(data.shape[1], input_samples)
+        self.assertLess(data.shape[1], target_samples)
+        # No zero-pad tail was appended (the corrupting behaviour PR-5 removed).
+        self.assertFalse(np.all(data[:, -200:] == 0.0))
 
     def test_ecg_filter_branch(self):
         # ECG channel → fallback path (not in _CANONICAL_MAP) → ECG filter executed.
