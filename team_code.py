@@ -84,6 +84,24 @@ def _container_cpu_count() -> int:
 # exception unless --allow_failures is passed, which would kill the whole run.
 FALLBACK_PROBABILITY = 0.0755
 
+
+def _impute_for_linear(frame, medians):
+    """Median-fill a frame for the NaN-intolerant intermediate estimators only.
+
+    The QuantileTransformer and HistGradientBoostingClassifier pass NaN through
+    natively, so genuinely-missing features reach the FINAL classifier as NaN
+    (not 0 -> QT -> the -5.199 clip bound, an out-of-distribution value the model
+    never saw). But the intermediate steps — Ridge (BAI), RandomForest and
+    LogisticRegression (ABD) — raise on NaN. This fills those inputs ONLY.
+
+    `medians` are computed once on the TRAINING X_norm and stored in the model,
+    then reused verbatim at inference, so train and inference impute identically.
+    A column absent from `medians` (or whose training median was itself NaN,
+    i.e. all-NaN in training) falls back to 0.0.
+    """
+    return frame.fillna(medians).fillna(0.0)
+
+
 def resolve_data_folder(data_folder):
     if os.path.exists(os.path.join(data_folder, DEMOGRAPHICS_FILE)):
         return data_folder
@@ -268,17 +286,18 @@ def train_model(data_folder, model_folder, verbose):
     # 1. Site-Wise Quantile Normalization with Global Fallback
     numeric_df = df.select_dtypes(include=[np.number]).astype(float)
     numeric_cols = numeric_df.columns.tolist()
-    # QuantileTransformer, Ridge (residualization), and RandomForest (ABD) all
-    # require NaN-free input. Fill NaN with 0 for these intermediate steps.
-    # HistGradientBoostingClassifier handles NaN natively, but after QT
-    # normalization the features are dense anyway.
-    numeric_df_filled = numeric_df.replace([np.inf, -np.inf], np.nan).fillna(0)
-    X_norm = numeric_df_filled.copy()
+    # Missingness -> NaN, NOT 0. QuantileTransformer fits and transforms with NaN
+    # present and passes it through, and HistGradientBoostingClassifier (the final
+    # classifier) handles NaN natively. So a genuinely-missing feature reaches the
+    # model as NaN. The old fillna(0) mapped missing -> 0 -> QT -> the -5.199 clip
+    # bound, an out-of-distribution value that every degraded test-site record hit.
+    numeric_df_nan = numeric_df.replace([np.inf, -np.inf], np.nan)
+    X_norm = numeric_df_nan.copy()
 
     # Build site-specific QTs first so we know which patients are "small-site"
     # (i.e., will use the global QT at inference).
     site_transformers = {}
-    large_site_mask = pd.Series(False, index=numeric_df_filled.index)
+    large_site_mask = pd.Series(False, index=numeric_df_nan.index)
     for s in sites.unique():
         mask = (sites == s)
         if mask.sum() >= 10:
@@ -287,7 +306,7 @@ def train_model(data_folder, model_folder, verbose):
                 n_quantiles=min(mask.sum(), 100),
                 random_state=42,
             )
-            qt.fit(numeric_df_filled.loc[mask])
+            qt.fit(numeric_df_nan.loc[mask])
             site_transformers[s] = qt
             large_site_mask |= mask
 
@@ -302,16 +321,23 @@ def train_model(data_folder, model_folder, verbose):
         n_quantiles=min(int(small_site_mask.sum()) or len(df), 100),
         random_state=42,
     )
-    fit_data = numeric_df_filled.loc[small_site_mask] if small_site_mask.any() \
-        else numeric_df_filled
+    fit_data = numeric_df_nan.loc[small_site_mask] if small_site_mask.any() \
+        else numeric_df_nan
     global_qt.fit(fit_data)
 
     # Apply transformers: global first (covers small-site patients and gives
     # large-site patients a valid starting state), then overwrite large sites.
-    X_norm[:] = global_qt.transform(numeric_df_filled)
+    X_norm[:] = global_qt.transform(numeric_df_nan)
     for s, qt in site_transformers.items():
         mask = (sites == s)
-        X_norm.loc[mask] = qt.transform(numeric_df_filled.loc[mask])
+        X_norm.loc[mask] = qt.transform(numeric_df_nan.loc[mask])
+
+    # Median-impute frame for the NaN-intolerant intermediate estimators only
+    # (Ridge/BAI, RandomForest/LogisticRegression/ABD). Medians are computed on
+    # the QT-normalized training data and STORED so inference imputes identically.
+    # The final HistGradientBoostingClassifier is fed X_norm WITH NaN, never this.
+    linear_impute_medians = X_norm.median()
+    X_norm_imp = _impute_for_linear(X_norm, linear_impute_medians)
 
     # 2. Brain-Age Index (BAI) — computed BEFORE ABD so it competes for
     # inclusion on equal footing with every other feature. BAI = actual_age
@@ -322,11 +348,15 @@ def train_model(data_folder, model_folder, verbose):
     age_feats = [c for c in numeric_cols if 'rel_power' in c or 'slowing' in c]
     X_norm = X_norm.copy()
     if age_feats:
-        global_age_reg = Ridge(alpha=10.0).fit(X_norm[age_feats].to_numpy(), ages)
-        X_norm["BAI"] = ages - global_age_reg.predict(X_norm[age_feats].to_numpy())
+        # Ridge raises on NaN -> fit/predict on the median-imputed frame. BAI is
+        # therefore always finite and needs no imputation itself.
+        global_age_reg = Ridge(alpha=10.0).fit(X_norm_imp[age_feats].to_numpy(), ages)
+        bai = ages - global_age_reg.predict(X_norm_imp[age_feats].to_numpy())
     else:
         global_age_reg = Ridge(alpha=10.0).fit(np.zeros((len(X_norm), 1)), ages)
-        X_norm["BAI"] = 0.0
+        bai = np.zeros(len(X_norm))
+    X_norm["BAI"] = bai
+    X_norm_imp["BAI"] = bai
     numeric_cols = numeric_cols + ['BAI']
 
     # 3. Adversarial Biomarker Discovery (ABD)
@@ -343,9 +373,12 @@ def train_model(data_folder, model_folder, verbose):
         effective_ban_threshold = max_class_site_frequency + 0.05
         banned_features = []
         for col in numeric_cols:
+            # RandomForest raises on NaN -> use the median-imputed frame for the
+            # site-predictability probe. Feature SELECTION runs on imputed data;
+            # the final classifier still sees NaN.
             site_score = np.mean(cross_val_score(
                 RandomForestClassifier(n_estimators=10, max_depth=3, random_state=42),
-                X_norm[[col]], sites, cv=3,
+                X_norm_imp[[col]], sites, cv=3,
             ))
             if site_score > effective_ban_threshold:
                 banned_features.append(col)
@@ -356,14 +389,15 @@ def train_model(data_folder, model_folder, verbose):
         col_scores = {}
         for col in candidate_cols:
             scores = []
-            for tr, val in logo.split(X_norm, y, sites):
+            for tr, val in logo.split(X_norm_imp, y, sites):
                 if len(np.unique(y[val])) < 2:
                     continue
+                # LogisticRegression raises on NaN -> imputed frame for the probe.
                 m = LogisticRegression(solver='liblinear').fit(
-                    X_norm.iloc[tr][[col]], y[tr]
+                    X_norm_imp.iloc[tr][[col]], y[tr]
                 )
                 scores.append(
-                    roc_auc_score(y[val], m.predict_proba(X_norm.iloc[val][[col]])[:, 1])
+                    roc_auc_score(y[val], m.predict_proba(X_norm_imp.iloc[val][[col]])[:, 1])
                 )
             col_scores[col] = float(np.mean(scores)) if scores else 0.0
             if col_scores[col] > 0.51:
@@ -401,6 +435,9 @@ def train_model(data_folder, model_folder, verbose):
         # --- new keys added in this PR — always read via .get() in run_model ---
         'age_residualizers': age_residualizers,
         'threshold': decision_threshold,
+        # Per-column medians (in QT-normalized space) for imputing the BAI Ridge
+        # inputs at inference — identical to training. Missing key -> {} -> 0.0.
+        'linear_impute_medians': linear_impute_medians,
     }
     save_model(model_folder, model_dict)
 
@@ -451,6 +488,7 @@ def _run_model_impl(model_data, record, data_folder, verbose):
     # Task 8: new keys read via .get() with safe defaults for backward compatibility
     age_residualizers = model_data.get('age_residualizers', {})
     threshold = model_data.get('threshold', 0.5)
+    linear_impute_medians = model_data.get('linear_impute_medians', {})
 
     p_id = record[HEADERS['bids_folder']]
     s_id = record[HEADERS['site_id']]
@@ -494,10 +532,13 @@ def _run_model_impl(model_data, record, data_folder, verbose):
                     physio_data, physio_names, None, [], demo,
                 )
 
-    # replace inf before fill: fillna(0) handles NaN but not ±inf.
+    # Missing / absent features -> NaN, not 0. QT and the final classifier both
+    # pass NaN through; filling 0 would map missing -> QT -> the -5.199 clip bound,
+    # an out-of-distribution value. inf is still normalised to NaN. This mirrors
+    # the training path (numeric_df_nan) exactly.
     full_df = pd.DataFrame([feats]).reindex(
-        columns=all_feature_names, fill_value=0
-    ).replace([np.inf, -np.inf], np.nan).fillna(0).copy()
+        columns=all_feature_names, fill_value=np.nan
+    ).replace([np.inf, -np.inf], np.nan).copy()
     raw_numeric_cols = [c for c in numeric_cols if c != 'BAI']
     if s_id in site_transformers:
         full_df[raw_numeric_cols] = site_transformers[s_id].transform(
@@ -508,9 +549,12 @@ def _run_model_impl(model_data, record, data_folder, verbose):
 
     full_df = full_df.copy()
     if age_feats:
-        bai_inputs = np.nan_to_num(
-            full_df[age_feats].to_numpy(), nan=0.0, posinf=0.0, neginf=0.0
-        )
+        # Impute the Ridge inputs with the SAME stored training medians used at
+        # fit time (not nan_to_num=0), so BAI is identical for a given record at
+        # train and inference. Everything else stays NaN for the final classifier.
+        bai_inputs = _impute_for_linear(
+            full_df[age_feats], linear_impute_medians
+        ).to_numpy()
         full_df["BAI"] = actual_age - age_reg.predict(bai_inputs)
     else:
         full_df["BAI"] = 0.0
