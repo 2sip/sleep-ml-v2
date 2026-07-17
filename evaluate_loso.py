@@ -89,6 +89,37 @@ def apply_global_qt(raw_df: pd.DataFrame, global_qt: QuantileTransformer) -> pd.
     )
 
 
+def fit_transductive_qt(
+    raw_df: pd.DataFrame,
+    global_qt: QuantileTransformer,
+    min_n: int = 10,
+) -> pd.DataFrame:
+    """Normalize a held-out site with a QT fit on its OWN (unlabeled) features.
+
+    This is the LOSO simulation of transductive normalization: at inference the
+    organizers' run_model loop lets us see the whole unseen site before predicting,
+    so we can warp that site's own feature distribution to the standard-normal
+    target instead of applying the training global QT (which was fit on the
+    training-site distributions — precisely the mismatch that hurts unseen sites).
+
+    Falls back to the training `global_qt` when the site has fewer than `min_n`
+    records (a QT fit on a handful of patients is unstable), matching the guard
+    the production inference must use. QT passes NaN through, so no imputation.
+    """
+    if len(raw_df) < min_n:
+        return apply_global_qt(raw_df, global_qt)
+    qt = QuantileTransformer(
+        output_distribution='normal',
+        n_quantiles=min(len(raw_df), 100),
+        random_state=42,
+    )
+    return pd.DataFrame(
+        qt.fit_transform(raw_df),
+        columns=raw_df.columns,
+        index=raw_df.index,
+    )
+
+
 def _impute_for_linear(frame: pd.DataFrame, medians: pd.Series) -> pd.DataFrame:
     """Median-fill for the NaN-intolerant estimators only (mirrors team_code.py).
 
@@ -415,6 +446,7 @@ def evaluate_loso_pipeline(
     include_bai: bool = True,
     use_percentile_threshold: bool = False,
     dump_pooled: str = None,
+    use_transductive: bool = False,
 ) -> tuple[float, float, float]:
     """
     Full LOSO evaluation re-running the pipeline per fold.
@@ -472,6 +504,8 @@ def evaluate_loso_pipeline(
     print('LOSO EVALUATION — FULL PIPELINE RE-RUN')
     if use_residualization:
         print('  + age residualization')
+    if use_transductive:
+        print('  + transductive normalization (held-out site QT fit on its own features)')
     if use_age_stratified_selection:
         print('  + age-stratified feature selection')
     if not include_bai:
@@ -498,7 +532,12 @@ def evaluate_loso_pipeline(
 
         # Step 1: Normalize
         X_tr_norm, global_qt = fit_normalize(X_tr_raw, sites_tr)
-        X_val_norm = apply_global_qt(X_val_raw, global_qt)
+        if use_transductive:
+            # Transductive: normalize the held-out (unseen) site with a QT fit on
+            # its OWN features, instead of the training global QT.
+            X_val_norm = fit_transductive_qt(X_val_raw, global_qt)
+        else:
+            X_val_norm = apply_global_qt(X_val_raw, global_qt)
 
         # Step 2 (optional): Age residualization
         if use_residualization:
@@ -638,6 +677,10 @@ def get_parser():
                    help='Use 93rd-percentile threshold on training probs (Task 6).')
     p.add_argument('--dump_pooled', type=str, default=None,
                    help='Save pooled held-out predictions (.npz) for a paired comparison.')
+    p.add_argument('--transductive', action='store_true',
+                   help='Normalize each held-out (unseen) site with a QT fit on its OWN '
+                        'features instead of the training global QT. The LOSO simulation '
+                        'of transductive normalization at inference.')
     p.add_argument('--compare', nargs=2, metavar=('A.npz', 'B.npz'), default=None,
                    help='Compare two pooled-prediction dumps: paired bootstrap CI of '
                         'the AC-AUROC delta (A - B). Ship A over B iff the CI excludes 0.')
@@ -699,6 +742,7 @@ def run(args):
             include_bai=not args.exclude_bai,
             use_percentile_threshold=args.use_percentile_threshold,
             dump_pooled=args.dump_pooled,
+            use_transductive=args.transductive,
         )
 
 
