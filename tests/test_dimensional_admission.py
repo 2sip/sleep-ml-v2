@@ -255,6 +255,16 @@ class TestScaleInvariance(unittest.TestCase):
         for name, v1 in base.items():
             if name in _PHYSICAL_UNIT_FEATURES:
                 continue
+            # PR-6 validity masks (valid_*) are missingness METADATA, not
+            # biomarkers: they flag whether a block's features survived, so they
+            # legitimately flip when an extreme amplitude rescale makes a block
+            # unrecoverable (e.g. valid_spo2 1->0 once the SpO2 normalizer rejects
+            # the rescaled trace). Excluding them here does NOT weaken the
+            # biomarker scale-invariance check -- every real feature is still
+            # asserted invariant. The mask's amplitude-dependence is asserted
+            # explicitly in test_validity_mask_depends_on_spo2_recoverability.
+            if name.startswith('valid_'):
+                continue
             v2 = scaled[name]
             # Mixed abs/rel tolerance so a ~0 baseline cannot blow up the ratio.
             if abs(v2 - v1) > 1e-9 * abs(v1) + 1e-12:
@@ -292,6 +302,28 @@ class TestScaleInvariance(unittest.TestCase):
             self.assertTrue(np.isnan(scaled[n]),
                             f'{n} should be NaN once the rescaled median leaves '
                             '[85, 100] and the normalizer rejects every scale')
+
+    def test_validity_mask_depends_on_spo2_recoverability(self):
+        """valid_spo2 is missingness metadata, so it legitimately tracks whether
+        the SpO2 block survived -- NOT a scale-invariant biomarker.
+
+        This documents WHY valid_* columns are excluded from the invariance loop
+        in _assert_invariant: at baseline the SpO2 trace is recoverable so
+        valid_spo2 == 1; the x0.1 rescale drives the SpO2 median out of every
+        _normalize_spo2_scale window, the four SpO2 features become NaN, and
+        valid_spo2 correctly flips to 0. A biomarker that flipped like this would
+        be a bug; a validity mask that flipped like this is doing its job.
+        """
+        data, ch_names, caisr, demo = _build_record()
+        keys = list(caisr.keys())
+        base = get_all_features(data, ch_names, caisr, keys, demo)
+        scaled = get_all_features(data * 0.1, ch_names, caisr, keys, demo)
+        self.assertIn('valid_spo2', base)
+        self.assertEqual(base['valid_spo2'], 1.0,
+                         'baseline SpO2 is recoverable -> valid_spo2 == 1')
+        self.assertEqual(scaled['valid_spo2'], 0.0,
+                         'rescaled SpO2 is rejected by the normalizer -> '
+                         'valid_spo2 == 0 (missingness metadata, not a biomarker)')
 
 
 if __name__ == '__main__':

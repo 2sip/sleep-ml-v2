@@ -410,16 +410,25 @@ def test_impute_for_linear_all_branches():
 # 5. Intermediate vs final estimator contract: the final classifier receives
 #    NaN; the imputed frame the intermediates saw is NaN-free.
 # ---------------------------------------------------------------------------
-def test_final_classifier_sees_nan_intermediates_do_not():
+def test_final_classifier_sees_nan_intermediates_do_not(monkeypatch):
     """After training on data where the CAISR block is entirely absent for some
     records, that column is NaN in the frame fed to the final classifier, while
     _impute_for_linear(<that frame>, medians) is NaN-free.
 
     That training completes at all proves the imputed frame reached
     Ridge/RandomForest/LogisticRegression (they raise on NaN).
+
+    Augmentation is disabled (factor=0) so the biomarker-NaN count equals exactly
+    the fixture-dropped records. PR-6 degradation ALSO nulls the CAISR block in
+    randomly-chosen degraded copies, so with augmentation on the NaN count is a
+    stochastic function of the RNG rather than the len(drop_indices) this test
+    pins. The mask columns' own never-NaN / bypass-QT behaviour is covered
+    end-to-end in tests/test_degradation.py; here we isolate the biomarker
+    NaN-passthrough-vs-imputed-intermediate invariant this test was written for.
     """
     import team_code
 
+    monkeypatch.setenv('SLEEP_ML_AUGMENT_FACTOR', '0')
     drop_indices = (2, 8, 14, 20)
     collected = _build_caisr_data(drop_indices=drop_indices, seed=5)
     with tempfile.TemporaryDirectory() as tmp:
