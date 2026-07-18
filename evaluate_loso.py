@@ -28,6 +28,7 @@ Otherwise the frozen probabilities in demographics.csv are used for the E0 basel
 
 import argparse
 import sys
+import zlib
 
 import numpy as np
 import pandas as pd
@@ -556,7 +557,11 @@ def evaluate_loso_pipeline(
         # config with vs without augmentation, BOTH with degrade_holdout, measures
         # whether augmentation prevents the collapse. Deterministic per fold so the
         # two configs degrade the identical rows (paired-bootstrap alignment).
-        fold_seed = 42 + abs(hash(str(held_out))) % 1000
+        # Use a STABLE hash (crc32), NOT Python's hash(), which randomizes string
+        # hashing per process (PYTHONHASHSEED): the paired configs are separate CLI
+        # invocations and must seed identically, or they degrade different rows and
+        # confound the delta.
+        fold_seed = 42 + zlib.crc32(str(held_out).encode()) % 1000
         if augment_training:
             X_tr_raw, y_tr_l, sites_tr_l, ages_tr = augment_frame(
                 X_tr_raw, y_tr, sites_tr, ages_tr, seed=fold_seed
