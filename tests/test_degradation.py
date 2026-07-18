@@ -486,6 +486,59 @@ def test_mask_bypasses_qt_end_to_end(monkeypatch):
     assert 0.0 <= prob <= 1.0
 
 
+def _sized_masked_collected(n_large, n_small, seed=0):
+    """A LARGE site (n_large real patients) and a SMALL site (n_small).
+
+    Feature dicts include validity masks (mirror production). Labels alternate
+    within each site so LOSO folds are never single-class.
+    """
+    rng = np.random.default_rng(seed)
+    X, y, site, age = [], [], [], []
+    for name, n in (('LARGE', n_large), ('SMALL', n_small)):
+        for k in range(n):
+            label = k % 2
+            X.append(_masked_record(rng, label, with_spo2=bool(label)))
+            y.append(label)
+            site.append(name)
+            age.append(65.0 + rng.uniform(-8, 8))
+    return X, y, site, age
+
+
+def test_site_qt_eligibility_uses_real_counts_not_augmented(monkeypatch):
+    """A genuinely small site must NOT get a site-specific QT even though PR-6
+    augmentation inflates its row count past the >= 10 threshold.
+
+    Augmentation is ON (default factor=2): the SMALL site has 5 REAL patients ->
+    5*(1+2) = 15 augmented rows. The site-QT eligibility check must use the REAL
+    pre-augmentation count (5 < 10) so SMALL routes through the global QT at
+    inference, per issue #28.
+
+    Regression guard: this FAILS on the pre-fix source, where eligibility was
+    `mask.sum() >= 10` on the AUGMENTED frame -> 15 >= 10 -> SMALL wrongly gets a
+    site-specific QT. The fix decides eligibility on orig_site_counts (real
+    patients) captured before augment_records.
+    """
+    import team_code
+
+    monkeypatch.delenv('SLEEP_ML_AUGMENT_FACTOR', raising=False)  # default 2, ON
+    with tempfile.TemporaryDirectory() as tmp:
+        data_folder = os.path.join(tmp, 'data')
+        model_folder = os.path.join(tmp, 'model')
+        os.makedirs(data_folder)
+        _write_demo(data_folder)
+        with patch('team_code._collect_patient_data',
+                   return_value=_sized_masked_collected(n_large=12, n_small=5)):
+            team_code.train_model(data_folder, model_folder, verbose=False)
+        model = team_code.load_model(model_folder, verbose=False)
+
+    assert 'LARGE' in model['transformers'], (
+        '12-patient site should have a site-specific QT')
+    assert 'SMALL' not in model['transformers'], (
+        'SMALL (5 real patients) must route through the global QT despite '
+        'augmentation inflating it to 15 rows; got a site-specific QT '
+        '(eligibility decided on augmented rows, not real patient counts).')
+
+
 # ===========================================================================
 # Harness parity: evaluate_loso QT helpers preserve mask columns untransformed.
 # ===========================================================================
