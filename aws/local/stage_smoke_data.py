@@ -92,7 +92,8 @@ def main() -> int:
     sub = pd.concat(parts).drop_duplicates().drop(columns='_lab')
     os.makedirs(train_dir, exist_ok=True)
     sub.to_csv(os.path.join(train_dir, 'demographics.csv'), index=False)
-    print(f'TRAIN: {len(sub)} local records ({len(pos)} pos, {len(neg)} neg) '
+    n_pos = int(lab.reindex(sub.index, fill_value=False).sum())
+    print(f'TRAIN: {len(sub)} local records ({n_pos} pos, {len(sub) - n_pos} neg) '
           f'across {sorted(sub[HEADERS["site_id"]].unique())}')
     for _, r in sub.iterrows():
         _place_record(args.train_src, r[HEADERS['site_id']], r[HEADERS['bids_folder']],
