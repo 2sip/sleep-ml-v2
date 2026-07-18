@@ -126,6 +126,35 @@ def augment_factor(default: int = 2) -> int:
         return default
 
 
+def degrade_frame(df, seed=0):
+    """Degrade every row of a feature DataFrame (LOSO degradation-harness use).
+
+    Simulates a degraded unseen test site: each row gets one random block nulled
+    (weighted to the measured I0007/I0004 dropout modes) with its validity masks
+    recomputed. Deterministic under `seed`, so two configs compared with the same
+    seed degrade the identical rows identically (required for the paired bootstrap).
+    Returns a new DataFrame aligned to df.columns.
+    """
+    import pandas as pd
+    rng = np.random.default_rng(seed)
+    rows = [apply_degradation(rec, rng) for rec in df.to_dict('records')]
+    return pd.DataFrame(rows).reindex(columns=df.columns)
+
+
+def augment_frame(df, y, sites, ages, factor=None, seed=42):
+    """DataFrame wrapper over augment_records for the LOSO harness training fold.
+
+    Returns (df_aug, y_aug, sites_aug, ages_aug) with degraded copies appended,
+    the frame realigned to df.columns. y/sites/ages are returned as plain lists.
+    """
+    import pandas as pd
+    Xa, ya, sa, aa = augment_records(
+        df.to_dict('records'), list(y), list(sites), list(ages),
+        factor=factor, seed=seed,
+    )
+    return pd.DataFrame(Xa).reindex(columns=df.columns), ya, sa, aa
+
+
 def augment_records(X_list, y_list, site_list, age_list, factor=None, seed=42):
     """Expand training records with `factor` degraded copies each.
 
