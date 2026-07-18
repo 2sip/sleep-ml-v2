@@ -327,11 +327,10 @@ def test_pipeline_paired_alignment_baseline_vs_augmented():
     ages are untouched by degradation. Within one process the per-fold seed is
     also shared, so the two configs degrade the identical held-out rows.
 
-    NOTE: that last property holds only within a single process — the per-fold
-    seed derives from Python's randomized str hash(), so two SEPARATE CLI runs
-    (the real AWS paired workflow) degrade DIFFERENT rows. See the xfail
-    test_pipeline_cross_process_degradation_is_paired below and the source-bug
-    report; this test intentionally exercises the in-process path only."""
+    The cross-process case (the real AWS paired workflow of two separate CLI
+    runs) is guarded separately by
+    test_pipeline_cross_process_degradation_is_paired, which relies on the
+    stable crc32 fold_seed; this test exercises the in-process path."""
     with tempfile.TemporaryDirectory() as tmp:
         feat, demo = _make_harness_csvs(tmp, seed=14)
         baseline = _run_dump(feat, demo, os.path.join(tmp, 'base.npz'),
@@ -380,21 +379,18 @@ with contextlib.redirect_stdout(io.StringIO()):
 """
 
 
-@pytest.mark.xfail(
-    reason='SOURCE BUG (evaluate_loso.py:559): fold_seed = 42 + '
-           'abs(hash(str(held_out))) % 1000 uses Python\'s per-process '
-           'randomized str hash, so two SEPARATE CLI runs degrade DIFFERENT '
-           'held-out rows. The paired comparison is then confounded, and '
-           '_run_compare cannot detect it (its guard only checks y/ages, which '
-           'degradation never touches). xpasses once fold_seed is made '
-           'process-independent (e.g. a stable hash or PYTHONHASHSEED pin).',
-    strict=False,
-)
 def test_pipeline_cross_process_degradation_is_paired(tmp_path):
-    """#7 (cross-process) The paired-alignment invariant the AWS workflow needs:
-    two SEPARATE `evaluate_loso.py --degrade-holdout` invocations must degrade
-    the identical held-out rows, so their pooled `prob` arrays match. Currently
-    xfails because fold_seed derives from the randomized str hash()."""
+    """#7 (cross-process) The load-bearing paired-alignment invariant the AWS
+    workflow needs: two SEPARATE `evaluate_loso.py --degrade-holdout`
+    invocations (distinct processes, so PYTHONHASHSEED is not shared) must
+    degrade the identical held-out rows, so their pooled `prob` dumps match.
+
+    Regression guard for the crc32 fold_seed fix (evaluate_loso.py:564,
+    `42 + zlib.crc32(str(held_out).encode()) % 1000`). It FAILS on the pre-fix
+    source, where fold_seed used Python's per-process randomized str hash() so
+    the two processes degraded DIFFERENT rows and produced different `prob`
+    dumps — a confound _run_compare cannot catch (its guard only checks y/ages,
+    which degradation never touches)."""
     import subprocess
 
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -416,7 +412,7 @@ def test_pipeline_cross_process_degradation_is_paired(tmp_path):
     assert np.array_equal(a['y'], b['y'])
     assert np.allclose(a['ages'], b['ages'])
     # The load-bearing claim: identical held-out rows degraded -> identical
-    # predictions across processes. Fails today (randomized hash).
+    # predictions across processes (holds under the crc32 stable seed).
     assert np.array_equal(a['prob'], b['prob'])
 
 
