@@ -284,6 +284,14 @@ def train_model(data_folder, model_folder, verbose):
     # surviving features when a block is missing, and the validity masks become a
     # non-constant, learnable missingness signal. Both classes augmented equally
     # (prevalence preserved). Inference never augments.
+    #
+    # Site-QT eligibility (>= 10 patients) must be decided on the REAL patient
+    # counts, BEFORE augmentation inflates them — otherwise a genuinely small
+    # site (e.g. 5 real patients) becomes 5*(1+factor) rows and wrongly qualifies
+    # for a site-specific QT, undermining the "small sites use the global QT at
+    # inference" guarantee (a small site has too few real patients to fit a stable
+    # site QT, and at inference it must route through the global QT).
+    orig_site_counts = pd.Series(site_list).value_counts()
     X_list, y_list, site_list, age_list = augment_records(
         X_list, y_list, site_list, age_list
     )
@@ -315,7 +323,8 @@ def train_model(data_folder, model_folder, verbose):
     large_site_mask = pd.Series(False, index=numeric_df_nan.index)
     for s in sites.unique():
         mask = (sites == s)
-        if mask.sum() >= 10:
+        # Eligibility on REAL (pre-augmentation) patient count, not augmented rows.
+        if orig_site_counts.get(s, 0) >= 10:
             qt = QuantileTransformer(
                 output_distribution='normal',
                 n_quantiles=min(mask.sum(), 100),
