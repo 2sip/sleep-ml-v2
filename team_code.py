@@ -35,6 +35,7 @@ from tqdm import tqdm
 
 from helper_code import *
 from src.annotations import read_caisr_annotations
+from src.degradation import MASK_PREFIX, augment_records
 from src.features import get_all_features
 from src.preprocess import apply_filters, get_canonical_channels, preprocess_edf
 
@@ -278,6 +279,23 @@ def train_model(data_folder, model_folder, verbose):
     if not X_list:
         raise Exception("No valid patient data found for training.")
 
+    # PR-6: degradation augmentation. Add degraded copies of every training record
+    # (measured unseen-site dropout modes) so the model learns to predict from the
+    # surviving features when a block is missing, and the validity masks become a
+    # non-constant, learnable missingness signal. Both classes augmented equally
+    # (prevalence preserved). Inference never augments.
+    #
+    # Site-QT eligibility (>= 10 patients) must be decided on the REAL patient
+    # counts, BEFORE augmentation inflates them — otherwise a genuinely small
+    # site (e.g. 5 real patients) becomes 5*(1+factor) rows and wrongly qualifies
+    # for a site-specific QT, undermining the "small sites use the global QT at
+    # inference" guarantee (a small site has too few real patients to fit a stable
+    # site QT, and at inference it must route through the global QT).
+    orig_site_counts = pd.Series(site_list).value_counts()
+    X_list, y_list, site_list, age_list = augment_records(
+        X_list, y_list, site_list, age_list
+    )
+
     df = pd.DataFrame(X_list)
     y = np.array(y_list)
     sites = pd.Series(site_list)
@@ -286,6 +304,11 @@ def train_model(data_folder, model_folder, verbose):
     # 1. Site-Wise Quantile Normalization with Global Fallback
     numeric_df = df.select_dtypes(include=[np.number]).astype(float)
     numeric_cols = numeric_df.columns.tolist()
+    # Validity masks (0/1) must BYPASS the QuantileTransformer — QT of a 0/1
+    # column is degenerate and would break the train/inference identity. They
+    # stay in numeric_cols (so ABD and the final classifier can use them) but are
+    # excluded from the QT column set and carried through untransformed.
+    qt_cols = [c for c in numeric_cols if not c.startswith(MASK_PREFIX)]
     # Missingness -> NaN, NOT 0. QuantileTransformer fits and transforms with NaN
     # present and passes it through, and HistGradientBoostingClassifier (the final
     # classifier) handles NaN natively. So a genuinely-missing feature reaches the
@@ -300,13 +323,14 @@ def train_model(data_folder, model_folder, verbose):
     large_site_mask = pd.Series(False, index=numeric_df_nan.index)
     for s in sites.unique():
         mask = (sites == s)
-        if mask.sum() >= 10:
+        # Eligibility on REAL (pre-augmentation) patient count, not augmented rows.
+        if orig_site_counts.get(s, 0) >= 10:
             qt = QuantileTransformer(
                 output_distribution='normal',
                 n_quantiles=min(mask.sum(), 100),
                 random_state=42,
             )
-            qt.fit(numeric_df_nan.loc[mask])
+            qt.fit(numeric_df_nan.loc[mask, qt_cols])
             site_transformers[s] = qt
             large_site_mask |= mask
 
@@ -323,14 +347,13 @@ def train_model(data_folder, model_folder, verbose):
     )
     fit_data = numeric_df_nan.loc[small_site_mask] if small_site_mask.any() \
         else numeric_df_nan
-    global_qt.fit(fit_data)
+    global_qt.fit(fit_data[qt_cols])
 
-    # Apply transformers: global first (covers small-site patients and gives
-    # large-site patients a valid starting state), then overwrite large sites.
-    X_norm[:] = global_qt.transform(numeric_df_nan)
+    # Apply transformers to the QT columns only; mask columns stay 0/1 in X_norm.
+    X_norm[qt_cols] = global_qt.transform(numeric_df_nan[qt_cols])
     for s, qt in site_transformers.items():
         mask = (sites == s)
-        X_norm.loc[mask] = qt.transform(numeric_df_nan.loc[mask])
+        X_norm.loc[mask, qt_cols] = qt.transform(numeric_df_nan.loc[mask, qt_cols])
 
     # Median-impute frame for the NaN-intolerant intermediate estimators only
     # (Ridge/BAI, RandomForest/LogisticRegression/ABD). Medians are computed on
@@ -531,7 +554,9 @@ def _run_model_impl(model_data, record, data_folder, verbose):
     full_df = pd.DataFrame([feats]).reindex(
         columns=all_feature_names, fill_value=np.nan
     ).replace([np.inf, -np.inf], np.nan).copy()
-    raw_numeric_cols = [c for c in numeric_cols if c != 'BAI']
+    # Validity masks bypass the QT (they are 0/1), same as at training.
+    raw_numeric_cols = [c for c in numeric_cols
+                        if c != 'BAI' and not c.startswith(MASK_PREFIX)]
     if s_id in site_transformers:
         full_df[raw_numeric_cols] = site_transformers[s_id].transform(
             full_df[raw_numeric_cols]

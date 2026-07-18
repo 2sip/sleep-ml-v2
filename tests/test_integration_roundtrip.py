@@ -265,17 +265,26 @@ def test_run_model_inference_none_guard_skips_get_all_features():
             assert 0.0 <= prob <= 1.0
 
 
-def test_run_model_bai_changes_with_age():
+def test_run_model_bai_changes_with_age(monkeypatch):
     """BAI = actual_age - age_reg.predict(age_feats) changes when age changes.
 
     age_residualizers were removed in PR #17 (pooled LOSO reverted to no
     residualization). The BAI computation via global Ridge regression is the
     remaining mechanism that makes inference age-dependent. Two very different
     ages must yield different BAI values and hence different probabilities.
+
+    This test isolates BAI age-dependence from PR-6 degradation augmentation
+    (factor=0). The synthetic _make_feature_dict has no validity masks, so with
+    augmentation on the degraded copies add valid_* columns the originals lack;
+    the resulting DataFrame widening perturbs ABD feature selection (ABD selects
+    0 -> top-10 fallback) and can push BAI out of final_cols, making inference
+    age-independent for reasons unrelated to the BAI mechanism under test. The
+    augmentation path itself is covered end-to-end in tests/test_degradation.py.
     """
     import team_code
     from helper_code import HEADERS
 
+    monkeypatch.setenv('SLEEP_ML_AUGMENT_FACTOR', '0')
     collected = _make_collected_data(seed=4)
     with tempfile.TemporaryDirectory() as tmp:
         model_dict, _, data_folder = _train_on_synthetic(tmp, collected)

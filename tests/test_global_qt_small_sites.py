@@ -42,6 +42,24 @@ import pytest
 
 
 # ---------------------------------------------------------------------------
+# Isolation: this file tests the small-site global-QT logic (issue #28), which
+# is orthogonal to PR-6 degradation augmentation. Augmentation adds `factor`
+# degraded copies per record BEFORE the >= 10 site-QT eligibility check, so a
+# genuinely small site (e.g. 5 patients) is inflated to 15 rows and wrongly
+# qualifies for a site-specific QT -- which would mask exactly the train/
+# inference behaviour these tests pin. Disabling augmentation (factor=0) keeps
+# the row counts equal to the real patient counts so the small-site semantics
+# hold. This loosens no assertion; augmentation has its own coverage in
+# tests/test_degradation.py. (The augmentation-vs-#28 interaction is a source
+# observation, flagged separately -- these tests just isolate from it.)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _no_augmentation(monkeypatch):
+    monkeypatch.setenv('SLEEP_ML_AUGMENT_FACTOR', '0')
+
+
+# ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 

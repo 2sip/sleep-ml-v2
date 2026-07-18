@@ -37,6 +37,8 @@ from sklearn.metrics import f1_score, roc_auc_score
 from sklearn.model_selection import LeaveOneGroupOut
 from sklearn.preprocessing import QuantileTransformer
 
+from src.degradation import MASK_PREFIX
+
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
@@ -56,18 +58,28 @@ _META_COLS = frozenset({
 # Pipeline helpers — mirror team_code.py::train_model exactly
 # ---------------------------------------------------------------------------
 
+def _qt_columns(raw_df: pd.DataFrame) -> list:
+    """Feature columns the QT operates on — everything except the 0/1 validity
+    masks (PR-6). QT of a 0/1 column maps it to the +/-5.199 clip bounds and
+    destroys its semantics — the exact failure masks exist to avoid — so masks
+    bypass the QT and are carried through untransformed, mirroring team_code.py.
+    """
+    return [c for c in raw_df.columns if not c.startswith(MASK_PREFIX)]
+
+
 def fit_normalize(raw_df: pd.DataFrame, sites: pd.Series):
-    """Global QT first, then site-specific QT overwrites sites with >= 10 patients."""
+    """Global QT first, then site-specific QT overwrites sites with >= 10 patients.
+
+    Validity-mask columns bypass the QT and are preserved untransformed.
+    """
+    qt_cols = _qt_columns(raw_df)
     global_qt = QuantileTransformer(
         output_distribution='normal',
         n_quantiles=min(len(raw_df), 100),
         random_state=42,
     )
-    X_norm = pd.DataFrame(
-        global_qt.fit_transform(raw_df),
-        columns=raw_df.columns,
-        index=raw_df.index,
-    )
+    X_norm = raw_df.copy()
+    X_norm[qt_cols] = global_qt.fit_transform(raw_df[qt_cols])
     for s in sites.unique():
         mask = sites == s
         if mask.sum() >= 10:
@@ -76,17 +88,19 @@ def fit_normalize(raw_df: pd.DataFrame, sites: pd.Series):
                 n_quantiles=min(mask.sum(), 100),
                 random_state=42,
             )
-            X_norm.loc[mask] = qt.fit_transform(raw_df.loc[mask])
+            X_norm.loc[mask, qt_cols] = qt.fit_transform(raw_df.loc[mask, qt_cols])
     return X_norm, global_qt
 
 
 def apply_global_qt(raw_df: pd.DataFrame, global_qt: QuantileTransformer) -> pd.DataFrame:
-    """Normalize a held-out site using the training global transformer."""
-    return pd.DataFrame(
-        global_qt.transform(raw_df),
-        columns=raw_df.columns,
-        index=raw_df.index,
-    )
+    """Normalize a held-out site using the training global transformer.
+
+    Validity-mask columns bypass the QT and are preserved untransformed.
+    """
+    qt_cols = _qt_columns(raw_df)
+    out = raw_df.copy()
+    out[qt_cols] = global_qt.transform(raw_df[qt_cols])
+    return out
 
 
 def fit_transductive_qt(
@@ -108,16 +122,15 @@ def fit_transductive_qt(
     """
     if len(raw_df) < min_n:
         return apply_global_qt(raw_df, global_qt)
+    qt_cols = _qt_columns(raw_df)
     qt = QuantileTransformer(
         output_distribution='normal',
         n_quantiles=min(len(raw_df), 100),
         random_state=42,
     )
-    return pd.DataFrame(
-        qt.fit_transform(raw_df),
-        columns=raw_df.columns,
-        index=raw_df.index,
-    )
+    out = raw_df.copy()
+    out[qt_cols] = qt.fit_transform(raw_df[qt_cols])
+    return out
 
 
 def _impute_for_linear(frame: pd.DataFrame, medians: pd.Series) -> pd.DataFrame:

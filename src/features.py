@@ -423,4 +423,14 @@ def get_all_features(physio_data, physio_ch_names, caisr_data, caisr_ch_names,
 
   # Include only safe demographic features — never the raw dict.
   features.update(extract_demographic_features(demographics))
+
+  # Per-block validity masks (0/1). Computed over the base features above, at
+  # both train and inference, so a clean record and a degraded test record with
+  # the same missing block get identical masks. Lazy import to match the
+  # path-robust helper_code pattern used elsewhere in this module.
+  try:
+    from src.degradation import compute_validity_masks
+  except ImportError:
+    from degradation import compute_validity_masks
+  features.update(compute_validity_masks(features))
   return features
