@@ -21,9 +21,17 @@ set -euo pipefail
 # Default under $HOME: Docker Desktop (macOS) shares /Users by default but NOT
 # /tmp (=/private/tmp), so a /tmp bind mount comes up empty in the container.
 WORKDIR="${1:-$HOME/physionet-smoke}"
-MEM="${2:-16g}"                 # competition instance is ~16 GB
-CPUS="${3:-4}"                  # ~4 vCPU
+# The competition instance is ~16 GB / 4 vCPU = ~4 GB per worker, and measured
+# per-worker peak is ~2.5 GB. Docker Desktop's VM is often smaller than 16 GB, so
+# cap MEM to what the VM can honour and scale CPUS to preserve the ~4 GB/worker
+# ratio (else 4 workers in a small VM OOM spuriously). Override via args.
+_VM_GIB="$(docker info --format '{{.MemTotal}}' 2>/dev/null | awk '{printf "%d", $1/1024/1024/1024}')"
+_DEF_MEM_GIB=16; [ -n "$_VM_GIB" ] && [ "$_VM_GIB" -lt 16 ] && _DEF_MEM_GIB=$((_VM_GIB - 1))
+MEM="${2:-${_DEF_MEM_GIB}g}"
+_MEM_GIB="${MEM%g}"
+CPUS="${3:-$(( _MEM_GIB / 4 > 0 ? _MEM_GIB / 4 : 1 ))}"   # ~4 GB/worker, like the real instance
 AUG="${4:-0}"                   # baseline submission = augmentation OFF
+echo "config: MEM=$MEM CPUS=$CPUS (VM=${_VM_GIB:-?}GiB) AUG=$AUG  [~4GB/worker ratio]"
 IMAGE=sleep-ml-smoke:local
 PY_STAGE="${PY:-uv run python}"
 mkdir -p "$WORKDIR"
