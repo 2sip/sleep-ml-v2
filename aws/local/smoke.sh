@@ -18,7 +18,9 @@
 # Usage: aws/local/smoke.sh [WORKDIR] [MEM] [CPUS] [AUGMENT_FACTOR]
 set -euo pipefail
 
-WORKDIR="${1:-/tmp/physionet-smoke}"
+# Default under $HOME: Docker Desktop (macOS) shares /Users by default but NOT
+# /tmp (=/private/tmp), so a /tmp bind mount comes up empty in the container.
+WORKDIR="${1:-$HOME/physionet-smoke}"
 MEM="${2:-16g}"                 # competition instance is ~16 GB
 CPUS="${3:-4}"                  # ~4 vCPU
 AUG="${4:-0}"                   # baseline submission = augmentation OFF
