@@ -1,0 +1,66 @@
+#!/bin/bash
+# MIT License. Copyright (c) 2026.
+# Launch-template bootstrap: unpack the repo bundle from S3 (auth-free for a
+# private repo via the instance IAM role), build a venv, and run the resumable
+# harness as a systemd service (Restart=always) so a replacement spot instance
+# auto-resumes the checkpointed run.
+set -euxo pipefail
+
+REGION="${region}"
+RESULTS_BUCKET="${results_bucket}"
+DATA_BUCKET="${data_bucket}"
+CODE_BUNDLE_KEY="${code_bundle_key}"
+WORKERS="${workers}"
+REPO_DIR=/opt/sleep-ml-v2
+SCRATCH=/mnt/scratch
+
+dnf -y update
+dnf -y install git tar gzip gcc awscli-2
+
+mkdir -p "$REPO_DIR" "$SCRATCH"
+aws s3 cp "s3://$RESULTS_BUCKET/$CODE_BUNDLE_KEY" /tmp/repo.tar.gz --region "$REGION"
+tar xzf /tmp/repo.tar.gz -C "$REPO_DIR"
+
+# uv provides Python 3.12 and installs the pinned requirements into a venv.
+export HOME=/root
+curl -LsSf https://astral.sh/uv/install.sh | sh
+export PATH="/root/.local/bin:$PATH"
+cd "$REPO_DIR"
+uv python install 3.12
+uv venv --python 3.12 "$REPO_DIR/.venv"
+uv pip install --python "$REPO_DIR/.venv" -r requirements.txt
+
+cat >/etc/systemd/system/physionet-run.service <<UNIT
+[Unit]
+Description=PhysioNet 2026 AWS resumable run
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=$REPO_DIR
+Environment=RESULTS_BUCKET=$RESULTS_BUCKET
+Environment=DATA_BUCKET=$DATA_BUCKET
+Environment=SCRATCH=$SCRATCH
+Environment=REPO_DIR=$REPO_DIR
+Environment=AWS_DEFAULT_REGION=$REGION
+Environment=PY=$REPO_DIR/.venv/bin/python
+Environment=WORKERS=$WORKERS
+Environment=ASG_NAME=${asg_name}
+ExecStart=/usr/bin/bash $REPO_DIR/aws/run/harness.sh
+# Preemption resilience comes from the ASG launching a REPLACEMENT instance (which
+# re-runs this bootstrap and resumes from the S3 checkpoint), NOT from systemd.
+# So Restart=on-failure only recovers within-instance crashes; a clean exit 0
+# (run complete) does not restart. On completion the harness scales the ASG to 0
+# so this instance terminates and we stop paying.
+Restart=on-failure
+RestartSec=15
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable --now physionet-run.service

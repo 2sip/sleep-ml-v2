@@ -36,3 +36,9 @@ scores.txt
 *.tmp
 final_sleep_ci_model.joblib
 docs/IEEE_PAPER.tex
+
+# Terraform local state / downloaded providers (never commit)
+**/.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl
