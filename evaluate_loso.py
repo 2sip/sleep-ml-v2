@@ -28,6 +28,7 @@ Otherwise the frozen probabilities in demographics.csv are used for the E0 basel
 
 import argparse
 import sys
+import zlib
 
 import numpy as np
 import pandas as pd
@@ -37,7 +38,7 @@ from sklearn.metrics import f1_score, roc_auc_score
 from sklearn.model_selection import LeaveOneGroupOut
 from sklearn.preprocessing import QuantileTransformer
 
-from src.degradation import MASK_PREFIX
+from src.degradation import MASK_PREFIX, augment_frame, degrade_frame
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -460,6 +461,8 @@ def evaluate_loso_pipeline(
     use_percentile_threshold: bool = False,
     dump_pooled: str = None,
     use_transductive: bool = False,
+    augment_training: bool = False,
+    degrade_holdout: bool = False,
 ) -> tuple[float, float, float]:
     """
     Full LOSO evaluation re-running the pipeline per fold.
@@ -519,6 +522,10 @@ def evaluate_loso_pipeline(
         print('  + age residualization')
     if use_transductive:
         print('  + transductive normalization (held-out site QT fit on its own features)')
+    if augment_training:
+        print('  + degradation augmentation of the training folds')
+    if degrade_holdout:
+        print('  + held-out site degraded to the measured unseen-site dropout pattern')
     if use_age_stratified_selection:
         print('  + age-stratified feature selection')
     if not include_bai:
@@ -542,6 +549,28 @@ def evaluate_loso_pipeline(
             if verbose:
                 print(f'  {held_out:<14}: skipped — single class')
             continue
+
+        # Degradation harness (PR-6b). augment_holdout_training expands the
+        # training fold with degraded copies (what team_code.train_model ships);
+        # degrade_holdout nulls blocks in the held-out site to the measured I0007
+        # dropout pattern, simulating a degraded unseen test site. Comparing a
+        # config with vs without augmentation, BOTH with degrade_holdout, measures
+        # whether augmentation prevents the collapse. Deterministic per fold so the
+        # two configs degrade the identical rows (paired-bootstrap alignment).
+        # Use a STABLE hash (crc32), NOT Python's hash(), which randomizes string
+        # hashing per process (PYTHONHASHSEED): the paired configs are separate CLI
+        # invocations and must seed identically, or they degrade different rows and
+        # confound the delta.
+        fold_seed = 42 + zlib.crc32(str(held_out).encode()) % 1000
+        if augment_training:
+            X_tr_raw, y_tr_l, sites_tr_l, ages_tr = augment_frame(
+                X_tr_raw, y_tr, sites_tr, ages_tr, seed=fold_seed
+            )
+            y_tr = pd.Series(y_tr_l)
+            sites_tr = pd.Series(sites_tr_l)
+            ages_tr = np.asarray(ages_tr, dtype=float)
+        if degrade_holdout:
+            X_val_raw = degrade_frame(X_val_raw, seed=fold_seed)
 
         # Step 1: Normalize
         X_tr_norm, global_qt = fit_normalize(X_tr_raw, sites_tr)
@@ -694,6 +723,13 @@ def get_parser():
                    help='Normalize each held-out (unseen) site with a QT fit on its OWN '
                         'features instead of the training global QT. The LOSO simulation '
                         'of transductive normalization at inference.')
+    p.add_argument('--augment', action='store_true',
+                   help='Degradation-augment the training folds (what team_code ships). '
+                        'Combine with --degrade-holdout to measure whether augmentation '
+                        'survives a degraded unseen site.')
+    p.add_argument('--degrade-holdout', dest='degrade_holdout', action='store_true',
+                   help='Degrade the held-out site to the measured I0007 dropout pattern, '
+                        'simulating a degraded unseen test site.')
     p.add_argument('--compare', nargs=2, metavar=('A.npz', 'B.npz'), default=None,
                    help='Compare two pooled-prediction dumps: paired bootstrap CI of '
                         'the AC-AUROC delta (A - B). Ship A over B iff the CI excludes 0.')
@@ -756,6 +792,8 @@ def run(args):
             use_percentile_threshold=args.use_percentile_threshold,
             dump_pooled=args.dump_pooled,
             use_transductive=args.transductive,
+            augment_training=args.augment,
+            degrade_holdout=args.degrade_holdout,
         )
 
 
