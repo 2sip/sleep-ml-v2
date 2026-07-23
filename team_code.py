@@ -76,6 +76,80 @@ def _container_cpu_count() -> int:
     return os.cpu_count() or 1
 
 
+def _container_memory_limit_bytes() -> int | None:
+    """Return the memory (bytes) available to this process/container, or None.
+
+    Worker count must be capped by memory as well as CPUs: a memory-limited
+    container with no --cpus quota reports the full host core count, so a
+    CPU-only cap spawns far more workers than the memory budget allows. This
+    reads the cgroup memory limit (v2 then v1), falling back to physical RAM.
+    Returns None when nothing is determinable so the caller keeps CPU-only
+    behaviour. Mirrors the defensive style of _container_cpu_count().
+    """
+    # cgroup v2: single file, value "max" (or absent) means no limit.
+    try:
+        with open('/sys/fs/cgroup/memory.max') as f:
+            value = f.read().strip()
+            if value and value != 'max':
+                return int(value)
+    except (FileNotFoundError, ValueError, OSError):
+        pass
+    # cgroup v1: a huge sentinel (0x7FFF... rounded to page size) or a value
+    # >= physical RAM means "no limit", so treat those as unset.
+    try:
+        with open('/sys/fs/cgroup/memory/memory.limit_in_bytes') as f:
+            limit = int(f.read().strip())
+        try:
+            phys = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES')
+        except (AttributeError, ValueError, OSError):
+            phys = None
+        # 0x7FFFFFFFFFFFF000 is the common cgroup v1 "unlimited" sentinel.
+        if limit > 0 and limit < 0x7FFFFFFFFFFFF000 and (
+            phys is None or limit < phys):
+            return limit
+    except (FileNotFoundError, ValueError, OSError):
+        pass
+    # Fall back to physical RAM.
+    try:
+        return os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES')
+    except (AttributeError, ValueError, OSError):
+        pass
+    return None
+
+
+def _safe_worker_count() -> int:
+    """Choose a worker count capped by BOTH CPU quota and memory budget.
+
+    Each worker's measured RSS high-water is ~4.7 GB (single-record 3.77 GB +
+    ~1 GB residual that accumulates across records), so cpu_count workers can
+    exceed the container memory limit and OOM. This caps workers so that
+    workers * per_worker_gb fits within (mem_limit - reserve).
+
+    Env overrides: SLEEP_ML_MEM_PER_WORKER_GB (default 5, covers the 4.7 GB
+    high-water + margin) and SLEEP_ML_MEM_RESERVE_GB (default 2). When the
+    memory limit is undeterminable, falls back to the CPU-only count.
+    """
+    cpus = _container_cpu_count()
+    mem = _container_memory_limit_bytes()
+    per_worker_gb = float(os.environ.get('SLEEP_ML_MEM_PER_WORKER_GB', '5'))
+    reserve_gb = float(os.environ.get('SLEEP_ML_MEM_RESERVE_GB', '2'))
+    if mem is None:
+        logger.info(
+            "Worker count: %d (cpu-bound; memory limit undetectable, "
+            "keeping CPU-only cap of %d cpus)", cpus, cpus)
+        return cpus
+    mem_gb = mem / 1e9
+    mem_budget_gb = mem_gb - reserve_gb
+    mem_workers = max(1, int(mem_budget_gb // per_worker_gb))
+    workers = max(1, min(cpus, mem_workers))
+    bind = 'memory' if mem_workers < cpus else 'cpu'
+    logger.info(
+        "Worker count: %d (%s-bound; cpus=%d, mem=%.1f GB, reserve=%.1f GB, "
+        "per_worker=%.1f GB -> mem_workers=%d)",
+        workers, bind, cpus, mem_gb, reserve_gb, per_worker_gb, mem_workers)
+    return workers
+
+
 # Age bins used for age-conditioned AUROC (primary PhysioNet 2026 metric).
 
 
@@ -189,13 +263,16 @@ def _collect_patient_data(
     the input patients list (failures dropped).
     """
     if max_workers is None:
-        # Default to all available cores; cap via SLEEP_ML_MAX_WORKERS env var
-        # if memory pressure requires it (each worker loads one full EDF ~400 MB).
+        # Default is memory-aware: each worker's measured RSS high-water is
+        # ~4.7 GB (single-record 3.77 GB + ~1 GB residual across records), so a
+        # CPU-only cap can spawn more workers than the memory limit allows and
+        # OOM. _safe_worker_count() caps by min(cpu_quota, memory_budget).
+        # SLEEP_ML_MAX_WORKERS is a hard override that wins verbatim.
         env_cap = os.environ.get('SLEEP_ML_MAX_WORKERS')
         if env_cap is not None:
             max_workers = int(env_cap)
         else:
-            max_workers = _container_cpu_count()
+            max_workers = _safe_worker_count()
 
     valid_records, valid_labels, valid_demos = [], [], []
     for record in patients:
