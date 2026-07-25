@@ -38,6 +38,10 @@ from src.annotations import read_caisr_annotations
 from src.degradation import MASK_PREFIX, augment_records
 from src.features import get_all_features
 from src.preprocess import apply_filters, get_canonical_channels, preprocess_edf
+# build_site_qt fits the cached per-site QT at inference; fit_transductive_qt is
+# re-exported so team_code and evaluate_loso share the one src.transductive source
+# (anti-drift, the #41 lesson) — both reference the identical function object.
+from src.transductive import build_site_qt, fit_transductive_qt  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +179,20 @@ def _impute_for_linear(frame, medians):
     i.e. all-NaN in training) falls back to 0.0.
     """
     return frame.fillna(medians).fillna(0.0)
+
+
+def _use_transductive_from_env() -> bool:
+    """Read the SLEEP_ML_TRANSDUCTIVE env toggle (baked into the model at train time).
+
+    Transductive normalization is a train-time decision carried in the model dict:
+    train_model and run_model are separate invocations, so the env var is read here
+    and stored on model_data['use_transductive']. Recognizes {1, true, on}
+    (case-insensitive, surrounding whitespace stripped); anything else is False.
+    The two submission entries differ ONLY by this env var in their Dockerfile.
+    """
+    return os.environ.get('SLEEP_ML_TRANSDUCTIVE', '').strip().casefold() in (
+        '1', 'true', 'on'
+    )
 
 
 def resolve_data_folder(data_folder):
@@ -530,6 +548,10 @@ def train_model(data_folder, model_folder, verbose):
         # Per-column medians (in QT-normalized space) for imputing the BAI Ridge
         # inputs at inference — identical to training. Missing key -> {} -> 0.0.
         'linear_impute_medians': linear_impute_medians,
+        # Transductive-normalization toggle, baked in from the env at train time.
+        # Inference reads model_data.get('use_transductive', False); when False the
+        # inference path is byte-identical to the non-transductive baseline.
+        'use_transductive': _use_transductive_from_env(),
     }
     save_model(model_folder, model_dict)
 
@@ -568,24 +590,19 @@ def run_model(model_data, record, data_folder, verbose):
         return False, FALLBACK_PROBABILITY
 
 
-def _run_model_impl(model_data, record, data_folder, verbose):
-    clf = model_data['model']
-    age_reg = model_data['age_reg']
-    age_feats = model_data['age_feats']
-    robust_features = model_data['features']
-    all_feature_names = model_data['all_features']
-    site_transformers = model_data['transformers']
-    global_qt = model_data['global_transformer']
-    numeric_cols = model_data['numeric_cols']
-    # Task 8: new keys read via .get() with safe defaults for backward compatibility
-    age_residualizers = model_data.get('age_residualizers', {})
-    threshold = model_data.get('threshold', 0.5)
-    linear_impute_medians = model_data.get('linear_impute_medians', {})
+def _featurize_record(record, data_folder, verbose):
+    """Featurize one record via the inference path. Returns (feats, demo, age).
 
+    `data_folder` MUST already be resolved (resolve_data_folder). This is the
+    single-record featurization shared by _run_model_impl and the transductive
+    first-call site build, so the batch and per-record paths are byte-identical
+    (anti-drift). It preserves the CAISR Level-2 retry and may RAISE on a hard
+    failure — the single-record caller relies on run_model's outer cascade to
+    catch it, and the batch build catches it per record to skip that patient.
+    """
     p_id = record[HEADERS['bids_folder']]
     s_id = record[HEADERS['site_id']]
     ses_id = record[HEADERS['session_id']]
-    data_folder = resolve_data_folder(data_folder)
     demo = load_demographics(
         os.path.join(data_folder, DEMOGRAPHICS_FILE), p_id, ses_id
     )
@@ -613,7 +630,7 @@ def _run_model_impl(model_data, record, data_folder, verbose):
             except Exception as exc:
                 # Level 2: a malformed CAISR file must not cost us the record.
                 # Retry physio-only; the CAISR-derived columns are then simply
-                # absent and are filled by the reindex below.
+                # absent and are filled by the reindex at the call site.
                 if algo_data is None:
                     raise
                 if verbose:
@@ -623,6 +640,124 @@ def _run_model_impl(model_data, record, data_folder, verbose):
                 feats = get_all_features(
                     physio_data, physio_names, None, [], demo,
                 )
+    return feats, demo, actual_age
+
+
+def _build_site_raw_frame(model_data, s_id, data_folder, all_feature_names, verbose):
+    """Featurize every record of an unseen site and return its raw feature frame.
+
+    Enumerates the site from data_folder/demographics.csv (helper_code.find_patients,
+    filtered to `s_id`) and featurizes each record through the SAME per-record path
+    the inference loop uses (_featurize_record), caching each result on
+    model_data['_feat_cache'] so the loop does not re-featurize. Records whose
+    featurization raises are skipped (mirrors training, which drops failed records).
+    Builds the frame with the SAME reindex(all_feature_names, fill_value=nan).
+    replace(inf→nan) as the single-record path. Returns an empty DataFrame when no
+    record featurizes, so the caller falls back to the global QT.
+    """
+    patient_file = os.path.join(data_folder, DEMOGRAPHICS_FILE)
+    all_patients = find_patients(patient_file)
+    site_records = [r for r in all_patients if r[HEADERS['site_id']] == s_id]
+    feat_cache = model_data.setdefault('_feat_cache', {})
+    rows = []
+    for rec in site_records:
+        r_pid = rec[HEADERS['bids_folder']]
+        r_ses = rec[HEADERS['session_id']]
+        key = (r_pid, r_ses, s_id)
+        try:
+            feats, demo, age = _featurize_record(rec, data_folder, verbose)
+        except Exception as exc:
+            if verbose:
+                logger.warning("  [TRANSDUCTIVE] %s/%s: featurization failed "
+                               "(%s: %s); skipping record",
+                               s_id, r_pid, type(exc).__name__, exc)
+            continue
+        feat_cache[key] = (feats, demo, age)
+        rows.append(feats)
+    if not rows:
+        return pd.DataFrame()
+    return pd.DataFrame(rows).reindex(
+        columns=all_feature_names, fill_value=np.nan
+    ).replace([np.inf, -np.inf], np.nan)
+
+
+def _get_or_build_transductive_qt(
+    model_data, s_id, data_folder, all_feature_names, raw_numeric_cols, verbose,
+):
+    """Return the cached transductive QT for an unseen site, building it once.
+
+    On the first inference call for an unseen `s_id`, enumerate + featurize the
+    whole site and fit a QuantileTransformer on its OWN `raw_numeric_cols`, caching
+    it on model_data['_transductive_qt']. The build is wrapped in try/except and
+    ANY failure — enumeration, featurization, fitting, or fewer than min_n usable
+    records (build_site_qt returns None) — caches a None sentinel and returns None
+    so the caller falls back to the training global QT. Never raises: preserves
+    run_model's cascade and the NaN handling exactly.
+    """
+    cache = model_data.setdefault('_transductive_qt', {})
+    if s_id in cache:
+        return cache[s_id]  # may be a None sentinel meaning "use the global QT"
+    qt = None
+    try:
+        site_raw = _build_site_raw_frame(
+            model_data, s_id, data_folder, all_feature_names, verbose
+        )
+        # build_site_qt returns None when < min_n usable records -> global QT.
+        qt = build_site_qt(site_raw, raw_numeric_cols)
+    except Exception as exc:
+        if verbose:
+            logger.warning("  [TRANSDUCTIVE] %s: transductive QT build failed "
+                           "(%s: %s); falling back to the training global QT",
+                           s_id, type(exc).__name__, exc)
+        qt = None
+    cache[s_id] = qt
+    return qt
+
+
+def _run_model_impl(model_data, record, data_folder, verbose):
+    clf = model_data['model']
+    age_reg = model_data['age_reg']
+    age_feats = model_data['age_feats']
+    robust_features = model_data['features']
+    all_feature_names = model_data['all_features']
+    site_transformers = model_data['transformers']
+    global_qt = model_data['global_transformer']
+    numeric_cols = model_data['numeric_cols']
+    # Task 8: new keys read via .get() with safe defaults for backward compatibility
+    age_residualizers = model_data.get('age_residualizers', {})
+    threshold = model_data.get('threshold', 0.5)
+    linear_impute_medians = model_data.get('linear_impute_medians', {})
+    use_transductive = model_data.get('use_transductive', False)
+
+    p_id = record[HEADERS['bids_folder']]
+    s_id = record[HEADERS['site_id']]
+    ses_id = record[HEADERS['session_id']]
+    data_folder = resolve_data_folder(data_folder)
+
+    # Validity masks bypass the QT (they are 0/1), same as at training.
+    raw_numeric_cols = [c for c in numeric_cols
+                        if c != 'BAI' and not c.startswith(MASK_PREFIX)]
+
+    # Transductive normalization (unseen sites only). On the FIRST call for an
+    # unseen site we enumerate + featurize the whole site and fit a QT on its own
+    # feature distribution, caching it for the rest of the loop. Any failure -> None
+    # sentinel -> the training global QT below. Seen sites and the OFF path skip
+    # this entirely, so the OFF path is byte-identical to the baseline.
+    transductive_qt = None
+    if use_transductive and s_id not in site_transformers:
+        transductive_qt = _get_or_build_transductive_qt(
+            model_data, s_id, data_folder, all_feature_names, raw_numeric_cols,
+            verbose,
+        )
+
+    # Featurize this record, reusing the cached features from the transductive
+    # batch build when present so the loop does not re-featurize.
+    feat_cache = model_data.get('_feat_cache')
+    cache_key = (p_id, ses_id, s_id)
+    if feat_cache is not None and cache_key in feat_cache:
+        feats, demo, actual_age = feat_cache[cache_key]
+    else:
+        feats, demo, actual_age = _featurize_record(record, data_folder, verbose)
 
     # Missing / absent features -> NaN, not 0. QT and the final classifier both
     # pass NaN through; filling 0 would map missing -> QT -> the -5.199 clip bound,
@@ -631,11 +766,12 @@ def _run_model_impl(model_data, record, data_folder, verbose):
     full_df = pd.DataFrame([feats]).reindex(
         columns=all_feature_names, fill_value=np.nan
     ).replace([np.inf, -np.inf], np.nan).copy()
-    # Validity masks bypass the QT (they are 0/1), same as at training.
-    raw_numeric_cols = [c for c in numeric_cols
-                        if c != 'BAI' and not c.startswith(MASK_PREFIX)]
     if s_id in site_transformers:
         full_df[raw_numeric_cols] = site_transformers[s_id].transform(
+            full_df[raw_numeric_cols]
+        )
+    elif transductive_qt is not None:
+        full_df[raw_numeric_cols] = transductive_qt.transform(
             full_df[raw_numeric_cols]
         )
     else:

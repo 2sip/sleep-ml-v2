@@ -38,7 +38,12 @@ from sklearn.metrics import f1_score, roc_auc_score
 from sklearn.model_selection import LeaveOneGroupOut
 from sklearn.preprocessing import QuantileTransformer
 
-from src.degradation import MASK_PREFIX, augment_frame, degrade_frame
+from src.degradation import augment_frame, degrade_frame
+from src.transductive import (
+    apply_global_qt,
+    fit_transductive_qt,
+    qt_columns as _qt_columns,
+)
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -58,15 +63,6 @@ _META_COLS = frozenset({
 # ---------------------------------------------------------------------------
 # Pipeline helpers — mirror team_code.py::train_model exactly
 # ---------------------------------------------------------------------------
-
-def _qt_columns(raw_df: pd.DataFrame) -> list:
-    """Feature columns the QT operates on — everything except the 0/1 validity
-    masks (PR-6). QT of a 0/1 column maps it to the +/-5.199 clip bounds and
-    destroys its semantics — the exact failure masks exist to avoid — so masks
-    bypass the QT and are carried through untransformed, mirroring team_code.py.
-    """
-    return [c for c in raw_df.columns if not c.startswith(MASK_PREFIX)]
-
 
 def fit_normalize(raw_df: pd.DataFrame, sites: pd.Series):
     """Global QT first, then site-specific QT overwrites sites with >= 10 patients.
@@ -91,47 +87,6 @@ def fit_normalize(raw_df: pd.DataFrame, sites: pd.Series):
             )
             X_norm.loc[mask, qt_cols] = qt.fit_transform(raw_df.loc[mask, qt_cols])
     return X_norm, global_qt
-
-
-def apply_global_qt(raw_df: pd.DataFrame, global_qt: QuantileTransformer) -> pd.DataFrame:
-    """Normalize a held-out site using the training global transformer.
-
-    Validity-mask columns bypass the QT and are preserved untransformed.
-    """
-    qt_cols = _qt_columns(raw_df)
-    out = raw_df.copy()
-    out[qt_cols] = global_qt.transform(raw_df[qt_cols])
-    return out
-
-
-def fit_transductive_qt(
-    raw_df: pd.DataFrame,
-    global_qt: QuantileTransformer,
-    min_n: int = 10,
-) -> pd.DataFrame:
-    """Normalize a held-out site with a QT fit on its OWN (unlabeled) features.
-
-    This is the LOSO simulation of transductive normalization: at inference the
-    organizers' run_model loop lets us see the whole unseen site before predicting,
-    so we can warp that site's own feature distribution to the standard-normal
-    target instead of applying the training global QT (which was fit on the
-    training-site distributions — precisely the mismatch that hurts unseen sites).
-
-    Falls back to the training `global_qt` when the site has fewer than `min_n`
-    records (a QT fit on a handful of patients is unstable), matching the guard
-    the production inference must use. QT passes NaN through, so no imputation.
-    """
-    if len(raw_df) < min_n:
-        return apply_global_qt(raw_df, global_qt)
-    qt_cols = _qt_columns(raw_df)
-    qt = QuantileTransformer(
-        output_distribution='normal',
-        n_quantiles=min(len(raw_df), 100),
-        random_state=42,
-    )
-    out = raw_df.copy()
-    out[qt_cols] = qt.fit_transform(raw_df[qt_cols])
-    return out
 
 
 def _impute_for_linear(frame: pd.DataFrame, medians: pd.Series) -> pd.DataFrame:
