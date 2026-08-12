@@ -359,6 +359,120 @@ def extract_caisr_events(caisr_data):
     features[feat_name] = np.sum(events) / duration_hrs
   return features
 
+def extract_transition_dynamics(caisr_data):
+  """Sleep-stage TRANSITION / fragmentation dynamics from stage_caisr.
+
+  Pure label-math on the stage series (montage/gain/reference-free, available at
+  every site including the test source), and genuinely new: the existing pipeline
+  emits only static stage percentages, never the temporal dynamics. Sleep
+  instability/fragmentation rises in prodromal neurodegeneration.
+
+  All rates are per-hour-of-sleep so they do not scale with recording length.
+  Bouts are runs of the same scored stage; unscored epochs (codes 0/9) break the
+  temporal sequence and are dropped, so a transition is only counted between two
+  consecutive SCORED epochs.
+  """
+  keys = ['transitions_per_hr', 'wake_transitions_per_hr', 'transition_entropy',
+          'n_rem_periods', 'n_awakenings',
+          'bout_mean_W', 'bout_mean_N1', 'bout_mean_N2', 'bout_mean_N3', 'bout_mean_REM',
+          'bout_cv_W', 'bout_cv_N1', 'bout_cv_N2', 'bout_cv_N3', 'bout_cv_REM']
+  features = {k: np.nan for k in keys}
+  if 'stage_caisr' not in caisr_data:
+    return {}
+  stages, _ = caisr_data['stage_caisr']
+  stages_int = np.rint(np.asarray(stages)).astype(int)
+  scored = stages_int[np.isin(stages_int, list(_STAGE_SCORED))]
+  # Under ~0.5 h of scored epochs (60 epochs) dynamics are unreliable.
+  if scored.size < 60:
+    return features
+
+  sleep_hours = int(np.isin(scored, list(_STAGE_SLEEP)).sum()) * 30.0 / 3600.0
+  if sleep_hours <= 0:
+    return features
+
+  changes = scored[1:] != scored[:-1]
+  n_trans = int(changes.sum())
+  features['transitions_per_hr'] = n_trans / sleep_hours
+  # Transitions INTO wake (code 5) per hour of sleep — fragmentation/arousability.
+  into_wake = int(((scored[1:] == _STAGE_CODE['W']) & changes).sum())
+  features['wake_transitions_per_hr'] = into_wake / sleep_hours
+  features['n_awakenings'] = float(into_wake)
+
+  # Shannon entropy of the transition-type distribution (which from->to pairs
+  # occur), normalized to [0,1] by log(#observed pair types). Higher = less
+  # stereotyped, more disorganized cycling.
+  if n_trans > 0:
+    pairs = scored[:-1][changes] * 10 + scored[1:][changes]
+    _, counts = np.unique(pairs, return_counts=True)
+    p = counts / counts.sum()
+    h = -np.sum(p * np.log(p))
+    features['transition_entropy'] = float(h / np.log(len(p))) if len(p) > 1 else 0.0
+
+  # Number of distinct REM periods (proxy for NREM-REM ultradian cycles).
+  rem = (scored == _STAGE_CODE['REM']).astype(int)
+  features['n_rem_periods'] = float(np.sum(np.diff(rem) == 1) + (rem[0] == 1))
+
+  # Per-stage bout-length statistics (bout = consecutive same-stage epochs * 30 s).
+  boundaries = np.flatnonzero(np.diff(scored)) + 1
+  seg_stages = scored[np.concatenate(([0], boundaries))]
+  seg_lens = np.diff(np.concatenate(([0], boundaries, [scored.size]))) * 30.0
+  for s_name, code in _STAGE_CODE.items():
+    lens = seg_lens[seg_stages == code]
+    if lens.size > 0:
+      m = float(np.mean(lens))
+      features[f'bout_mean_{s_name}'] = m
+      features[f'bout_cv_{s_name}'] = float(np.std(lens) / m) if m > 0 else 0.0
+  return features
+
+
+def extract_softprob_microstructure(caisr_data):
+  """Soft-probability microstructure from caisr_prob_{n1,n2,n3,r,w}.
+
+  Distinct from the existing extract_caisr_probs (which emits only per-channel
+  mean/std). Here we treat the five per-epoch stage probabilities as a
+  distribution and measure (a) staging AMBIGUITY via per-epoch entropy and (b)
+  temporal INSTABILITY via epoch-to-epoch Jensen-Shannon divergence. Ambiguous /
+  unstable automated staging is a montage-robust proxy for degraded NREM
+  grapho-elements. Pure label-math; gain/montage-free; available at every site.
+  """
+  keys = ['softprob_entropy_mean', 'softprob_entropy_p90', 'softprob_ambig_frac',
+          'softprob_js_mean', 'softprob_js_p90']
+  features = {k: np.nan for k in keys}
+  prob_keys = ['caisr_prob_n1', 'caisr_prob_n2', 'caisr_prob_n3',
+               'caisr_prob_r', 'caisr_prob_w']
+  if not all(k in caisr_data for k in prob_keys):
+    return {}
+  cols = [np.clip(np.asarray(caisr_data[k][0], dtype=float), 0.0, 1.0) for k in prob_keys]
+  n = min(len(c) for c in cols)
+  if n < 60:
+    return features
+  P = np.stack([c[:n] for c in cols], axis=1)  # [n_epochs, 5]
+  # Keep only epochs the model actually scored (some prob mass), renormalize to a
+  # proper distribution per epoch.
+  row_sum = P.sum(axis=1)
+  keep = row_sum > 1e-6
+  P = P[keep] / row_sum[keep, None]
+  if P.shape[0] < 60:
+    return features
+
+  eps = 1e-12
+  ent = -np.sum(P * np.log(P + eps), axis=1) / np.log(5)  # per-epoch entropy in [0,1]
+  features['softprob_entropy_mean'] = float(np.mean(ent))
+  features['softprob_entropy_p90'] = float(np.percentile(ent, 90))
+  features['softprob_ambig_frac'] = float(np.mean(ent > 0.5))
+
+  # Jensen-Shannon divergence between consecutive epochs (temporal instability).
+  A, B = P[:-1], P[1:]
+  M = 0.5 * (A + B)
+  def _kl(x, y):
+    return np.sum(x * (np.log(x + eps) - np.log(y + eps)), axis=1)
+  js = 0.5 * _kl(A, M) + 0.5 * _kl(B, M)
+  js = js / np.log(2)  # normalize to [0,1]
+  features['softprob_js_mean'] = float(np.mean(js))
+  features['softprob_js_p90'] = float(np.percentile(js, 90))
+  return features
+
+
 def extract_demographic_features(demographics):
   """
   Extracts a safe, explicitly-named set of demographic predictors.
@@ -420,6 +534,9 @@ def get_all_features(physio_data, physio_ch_names, caisr_data, caisr_ch_names,
     features.update(extract_caisr_events(caisr_data))
     features.update(extract_stage_specific_eeg(
         physio_data, 100, physio_ch_names, caisr_data))
+    # New (Step-0) montage/gain-free CAISR dynamics — genuinely untried families.
+    features.update(extract_transition_dynamics(caisr_data))
+    features.update(extract_softprob_microstructure(caisr_data))
 
   # Include only safe demographic features — never the raw dict.
   features.update(extract_demographic_features(demographics))

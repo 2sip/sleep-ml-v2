@@ -40,6 +40,9 @@ _BLOCK_MARKERS = {
     'spo2': ('SPO2_',),
     'eeg': ('_rel_power', '_slowing_ratio', '_spectral_entropy', '_SWA_decay'),
     'resp': ('_rate_mean', '_rate_std', '_rate_cv'),
+    'transitions': ('transitions_per_hr', 'wake_transitions', 'transition_entropy',
+                    'bout_mean', 'bout_cv', 'n_rem_periods', 'n_awakenings'),
+    'softprob_micro': ('softprob_entropy', 'softprob_js', 'softprob_ambig'),
 }
 
 
@@ -74,7 +77,7 @@ def compute_validity_masks(feats: dict) -> dict:
 _DEGRADATION_MODES = {
     'drop_caisr_events': (('caisr_events',), 0.35),
     'drop_all_caisr': (('caisr_events', 'caisr_arch', 'caisr_probs',
-                        'caisr_stage_eeg'), 0.15),
+                        'caisr_stage_eeg', 'transitions', 'softprob_micro'), 0.15),
     'drop_frontal_eeg': (('__frontal_eeg__',), 0.20),
     'drop_spo2': (('spo2',), 0.15),
     'none': ((), 0.15),
