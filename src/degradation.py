@@ -44,6 +44,7 @@ _BLOCK_MARKERS = {
                     'bout_mean', 'bout_cv', 'n_rem_periods', 'n_awakenings',
                     'sol_epochs', 'rem_latency', 'wake_frac', 'tr_'),
     'softprob_micro': ('softprob_entropy', 'softprob_js', 'softprob_ambig'),
+    'rswa': ('REM_tonic_ratio', 'REM_phasic_burst_rate', 'REM_tone_spread'),
 }
 
 

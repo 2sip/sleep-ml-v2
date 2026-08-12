@@ -10,7 +10,7 @@ signals (EEG, ECG, SpO2, Resp) and CAISR annotations.
 
 import numpy as np
 import pandas as pd
-from scipy.signal import welch
+from scipy.signal import welch, butter, filtfilt, iirnotch
 from scipy.stats import entropy
 
 # CAISR stage-code semantics (verified against CAISR's own probability-channel
@@ -499,6 +499,95 @@ def extract_softprob_microstructure(caisr_data):
   return features
 
 
+def _resp_event_epoch_mask(airflow, air_sfreq, n_epochs, epoch_sec=30, drop_frac=0.4):
+  """Per-epoch boolean: True where a respiratory event (airflow envelope drop
+  >drop_frac vs a local 2-min baseline) contaminates the epoch. Computed IDENTICALLY
+  at every site from RAW airflow/effort (never CAISR resp, which is absent at the
+  test source) so REM-atonia cleaning is symmetric train/test. Returns all-False if
+  airflow is unusable."""
+  mask = np.zeros(n_epochs, dtype=bool)
+  if airflow is None or air_sfreq <= 0:
+    return mask
+  a = np.abs(np.asarray(airflow, dtype=float))
+  spe = int(round(epoch_sec * air_sfreq))
+  if spe <= 0:
+    return mask
+  # per-epoch envelope (mean rectified), local 2-min (4-epoch each side) baseline
+  ep_env = np.array([np.nanmean(a[i*spe:(i+1)*spe]) if a[i*spe:(i+1)*spe].size else np.nan
+                     for i in range(min(n_epochs, len(a)//spe))])
+  for i in range(len(ep_env)):
+    lo = max(0, i-4); hi = min(len(ep_env), i+5)
+    base = np.nanmedian(ep_env[lo:hi])
+    if np.isfinite(base) and base > 0 and np.isfinite(ep_env[i]) and ep_env[i] < (1-drop_frac)*base:
+      mask[i] = True
+  return mask
+
+
+def extract_rswa(emg_1d, emg_sfreq, stage_caisr, resp_event_mask=None):
+  """REM-without-atonia (RSWA) from chin EMG — the RBD/synucleinopathy prodrome
+  marker. All features are within-recording RATIOS / relative-threshold counts
+  (gain-invariant: EDF units are unreliable). REM/N2 epochs from CAISR stage codes
+  4/2. REM epochs flagged by resp_event_mask (raw-airflow respiratory events) are
+  excluded to kill OSA/CPAP pseudo-RSWA. NaN (consistent columns) when chin EMG or
+  REM is insufficient."""
+  keys = ['REM_tonic_ratio', 'REM_phasic_burst_rate', 'REM_tone_spread']
+  features = {k: np.nan for k in keys}
+  if emg_1d is None or emg_sfreq is None or emg_sfreq <= 0 or stage_caisr is None:
+    return features
+  emg = np.asarray(emg_1d, dtype=float)
+  emg = np.nan_to_num(emg, nan=0.0, posinf=0.0, neginf=0.0)
+  if emg.size < emg_sfreq * 60:
+    return features
+  nyq = emg_sfreq / 2.0
+  hi = min(95.0, nyq - 1.0)
+  if hi <= 10.0:
+    return features
+  try:
+    b, a = butter(4, [10.0/nyq, hi/nyq], btype='band')
+    x = filtfilt(b, a, emg)
+    for f0 in (50.0, 60.0):
+      if f0 < nyq:
+        bn, an = iirnotch(f0/nyq, 30.0)
+        x = filtfilt(bn, an, x)
+  except Exception:
+    return features
+  rect = np.abs(x)
+
+  stages = np.rint(np.asarray(stage_caisr)).astype(int)
+  spe = int(round(30 * emg_sfreq))  # EMG samples per 30-s epoch
+  if spe <= 0:
+    return features
+  n_ep = min(len(stages), len(rect) // spe)
+  if n_ep < 2:
+    return features
+
+  # 3-s RMS windows tagged by their epoch's stage; drop REM epochs with resp events.
+  w = int(round(3 * emg_sfreq))
+  rem_rms, n2_rms = [], []
+  for e in range(n_ep):
+    st = stages[e]
+    if st == 4 and resp_event_mask is not None and e < len(resp_event_mask) and resp_event_mask[e]:
+      continue  # respiratory-event-contaminated REM epoch
+    if st not in (2, 4):
+      continue
+    seg = rect[e*spe:(e+1)*spe]
+    rms = [np.sqrt(np.mean(seg[s:s+w]**2)) for s in range(0, len(seg)-w+1, w)]
+    (rem_rms if st == 4 else n2_rms).extend(rms)
+  rem_rms = np.array(rem_rms); n2_rms = np.array(n2_rms)
+  if rem_rms.size < 10 or n2_rms.size < 10:
+    return features
+
+  features['REM_tonic_ratio'] = float(np.median(rem_rms) / (np.median(n2_rms) + 1e-9))
+  p10, p90 = np.percentile(rem_rms, [10, 90])
+  features['REM_tone_spread'] = float(p90 / (p10 + 1e-9))
+  # phasic bursts: 3-s REM windows exceeding k x (REM 5th-pct baseline), per REM min.
+  baseline = np.percentile(rem_rms, 5)
+  n_burst = int(np.sum(rem_rms > 4.0 * (baseline + 1e-9)))
+  rem_minutes = rem_rms.size * 3.0 / 60.0
+  features['REM_phasic_burst_rate'] = float(n_burst / rem_minutes) if rem_minutes > 0 else np.nan
+  return features
+
+
 def extract_demographic_features(demographics):
   """
   Extracts a safe, explicitly-named set of demographic predictors.
@@ -530,7 +619,7 @@ def extract_demographic_features(demographics):
 
 
 def get_all_features(physio_data, physio_ch_names, caisr_data, caisr_ch_names,
-                     demographics):
+                     demographics, emg_native=None, resp_event_mask=None):
   """Master function that orchestrates all feature extraction modules.
 
   Args:
@@ -563,6 +652,13 @@ def get_all_features(physio_data, physio_ch_names, caisr_data, caisr_ch_names,
     # New (Step-0) montage/gain-free CAISR dynamics — genuinely untried families.
     features.update(extract_transition_dynamics(caisr_data))
     features.update(extract_softprob_microstructure(caisr_data))
+
+  # RSWA (REM-without-atonia) from native-rate chin EMG (read outside this pure
+  # function, via emg_native=(emg_1d, sfreq)). REM epochs from CAISR stage; guarded
+  # so records without chin EMG or CAISR degrade to NaN (not a crash).
+  if emg_native is not None and caisr_data and 'stage_caisr' in caisr_data:
+    features.update(extract_rswa(emg_native[0], emg_native[1],
+                                 caisr_data['stage_caisr'][0], resp_event_mask))
 
   # Include only safe demographic features — never the raw dict.
   features.update(extract_demographic_features(demographics))
