@@ -41,7 +41,8 @@ _BLOCK_MARKERS = {
     'eeg': ('_rel_power', '_slowing_ratio', '_spectral_entropy', '_SWA_decay'),
     'resp': ('_rate_mean', '_rate_std', '_rate_cv'),
     'transitions': ('transitions_per_hr', 'wake_transitions', 'transition_entropy',
-                    'bout_mean', 'bout_cv', 'n_rem_periods', 'n_awakenings'),
+                    'bout_mean', 'bout_cv', 'n_rem_periods', 'n_awakenings',
+                    'sol_epochs', 'rem_latency', 'wake_frac', 'tr_'),
     'softprob_micro': ('softprob_entropy', 'softprob_js', 'softprob_ambig'),
 }
 

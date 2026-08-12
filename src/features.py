@@ -375,7 +375,13 @@ def extract_transition_dynamics(caisr_data):
   keys = ['transitions_per_hr', 'wake_transitions_per_hr', 'transition_entropy',
           'n_rem_periods', 'n_awakenings',
           'bout_mean_W', 'bout_mean_N1', 'bout_mean_N2', 'bout_mean_N3', 'bout_mean_REM',
-          'bout_cv_W', 'bout_cv_N1', 'bout_cv_N2', 'bout_cv_N3', 'bout_cv_REM']
+          'bout_cv_W', 'bout_cv_N1', 'bout_cv_N2', 'bout_cv_N3', 'bout_cv_REM',
+          # v2 additions (positive-trend on LOSO; mechanistically montage-free):
+          # sleep-onset/REM latencies, specific pathological transition rates, and
+          # first-vs-second-half wake fraction (circadian sleep instability).
+          'sol_epochs', 'rem_latency', 'wake_frac_1st', 'wake_frac_2nd',
+          'tr_N2_W_per_hr', 'tr_REM_W_per_hr', 'tr_N3_W_per_hr',
+          'tr_N2_N1_per_hr', 'tr_N2_REM_per_hr']
   features = {k: np.nan for k in keys}
   if 'stage_caisr' not in caisr_data:
     return {}
@@ -385,6 +391,19 @@ def extract_transition_dynamics(caisr_data):
   # Under ~0.5 h of scored epochs (60 epochs) dynamics are unreliable.
   if scored.size < 60:
     return features
+
+  # Latencies use the FULL stage sequence (position matters): epochs from record
+  # start to first sleep, and first-sleep to first REM.
+  sleep_pos = np.where(np.isin(stages_int, list(_STAGE_SLEEP)))[0]
+  if sleep_pos.size:
+    features['sol_epochs'] = float(sleep_pos[0])
+    rem_pos = np.where(stages_int == _STAGE_CODE['REM'])[0]
+    if rem_pos.size and rem_pos[0] > sleep_pos[0]:
+      features['rem_latency'] = float(rem_pos[0] - sleep_pos[0])
+  # First- vs second-half wake fraction over scored epochs (circadian instability).
+  half = scored.size // 2
+  features['wake_frac_1st'] = float((scored[:half] == _STAGE_CODE['W']).mean())
+  features['wake_frac_2nd'] = float((scored[half:] == _STAGE_CODE['W']).mean())
 
   sleep_hours = int(np.isin(scored, list(_STAGE_SLEEP)).sum()) * 30.0 / 3600.0
   if sleep_hours <= 0:
@@ -397,6 +416,13 @@ def extract_transition_dynamics(caisr_data):
   into_wake = int(((scored[1:] == _STAGE_CODE['W']) & changes).sum())
   features['wake_transitions_per_hr'] = into_wake / sleep_hours
   features['n_awakenings'] = float(into_wake)
+
+  # Specific clinically-meaningful transition rates per hour of sleep (v2):
+  # arousability out of consolidated sleep (N2->W, REM->W, N3->W) and shallowing/
+  # early-REM pressure (N2->N1, N2->REM).
+  for a, b, nm in [(2, 5, 'N2_W'), (4, 5, 'REM_W'), (1, 5, 'N3_W'),
+                   (2, 3, 'N2_N1'), (2, 4, 'N2_REM')]:
+    features[f'tr_{nm}_per_hr'] = int(((scored[:-1] == a) & (scored[1:] == b)).sum()) / sleep_hours
 
   # Shannon entropy of the transition-type distribution (which from->to pairs
   # occur), normalized to [0,1] by log(#observed pair types). Higher = less
