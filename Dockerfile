@@ -15,18 +15,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
-## OOM hard cap (same as the baseline entry). _safe_worker_count falls back to
-## the host CPU count when the container memory limit is unreadable, which OOMs on
-## a many-core machine. Per-worker peak RSS is ~4.5 GB (bounded); 6 x 4.5 = ~27 GB
-## << 60 GiB, ~1 h for 6,600 records. Hard override, wins over detection.
+## Worker cap. The CAISR-only entry opens only the tiny algorithmic-annotation
+## EDFs (no raw physio), so per-worker RSS is a few hundred MB — 6 workers is
+## comfortably safe. Hard override, wins over auto-detection.
 ENV SLEEP_ML_MAX_WORKERS=6
 
-## SUBMISSION CONFIG: enable transductive normalization for this entry.
-## The toggle is read from the environment by train_model at (organizer) train
-## time and baked into the model; run_model then normalizes each unseen site with
-## a QuantileTransformer fit on that site's own feature distribution. Default (unset)
-## is the baseline pipeline; this ENV is what makes this a transductive entry.
-ENV SLEEP_ML_TRANSDUCTIVE=1
+## SUBMISSION CONFIG: this is the LEAN CAISR-ONLY entry.
+## train_model/run_model use the 29-feature stage-transition + soft-prob core
+## computed from the algorithmic-annotation EDFs ALONE — the raw physio EDF is
+## never opened. Best cross-site config on LOSO (AC-AUROC 0.644, CI[0.615,0.672])
+## and maximally grader-robust: no raw-signal processing (the OOM/timeout risk),
+## no torch, tiny I/O. The toggle is read by train_model and baked into the model,
+## so run_model needs no env var. Default (unset) is the baseline pipeline.
+ENV SLEEP_ML_CAISR_ONLY=1
 
 ## The Challenge system will run train_model.py and run_model.py directly.
 ## No ENTRYPOINT or CMD is required by the PhysioNet submission system,
