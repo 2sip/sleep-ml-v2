@@ -873,9 +873,12 @@ def _run_caisr_only_impl(model_data, record, data_folder, verbose):
     ses_id = record[HEADERS['session_id']]
     algo_data, _ = _load_caisr_annotations(data_folder, s_id, p_id, ses_id, verbose)
     feats = _extract_caisr_only_features(algo_data)
+    # reindex to the training column ORDER, then predict on the raw array (as at
+    # train time) so fit/inference are positionally identical — no feature-name
+    # warning, no ambiguity. HGB handles the NaN of an absent/short CAISR record.
     X = pd.DataFrame([feats]).reindex(
         columns=feature_cols, fill_value=np.nan
-    ).replace([np.inf, -np.inf], np.nan)
+    ).replace([np.inf, -np.inf], np.nan).to_numpy(float)
     prob = float(clf.predict_proba(X)[0][1])
     return bool(prob >= threshold), prob
 
