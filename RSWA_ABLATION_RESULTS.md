@@ -41,6 +41,25 @@ RSWA does NOT clear the gate on the full cohort. Directionally positive, noise-s
 RSWA fails the secondary (subset) clause too: at n=34 the delta CI spans 0 by a
 wide margin. The null is airtight under BOTH readings of the pre-registered gate.
 
+## In-distribution ceiling test (the decisive interpretation)
+
+Random 5-fold StratifiedKFold (zero domain shift) vs LOSO-by-site, same ac_vec/HGB:
+
+| config | in-distribution 5-fold CV | LOSO by-site |
+|---|---|---|
+| core (lean 29) | 0.629 | 0.644 |
+| all_caisr | 0.667 | 0.625 |
+| all (148) | **0.684** | 0.630 |
+
+- Even with ZERO domain shift, the full measured feature space tops out at ~0.684
+  age-orthogonal AUROC — ~0.12 BELOW the 0.8+ leaderboard. The sleep-feature space
+  cannot reach 0.8; 0.8 must come from outside it (label/healthcare-trajectory
+  entanglement, or AC-AUROC variance on sparse +/-2yr pairs). Confirms the
+  effect-size->AUROC argument: no single sleep biomarker closes the gap.
+- The lean core shows NO in-vs-out gap (0.629 vs 0.644) -> genuinely robust, not
+  overfit. Richer sets lose ~0.05 cross-site (real domain shift) -> robustness/
+  adaptation could recover ~0.05, not 0.15.
+
 ## Conclusions
 
 1. **Exclude RSWA — operational reason first.** RSWA needs native-rate raw chin
