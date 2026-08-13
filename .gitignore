@@ -36,3 +36,4 @@ scores.txt
 *.tmp
 final_sleep_ci_model.joblib
 docs/IEEE_PAPER.tex
+PROJECT_MEMORY.md
