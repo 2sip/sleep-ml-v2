@@ -36,7 +36,11 @@ from tqdm import tqdm
 from helper_code import *
 from src.annotations import read_caisr_annotations
 from src.degradation import MASK_PREFIX, augment_records
-from src.features import get_all_features
+from src.features import (
+    extract_softprob_microstructure,
+    extract_transition_dynamics,
+    get_all_features,
+)
 from src.preprocess import apply_filters, get_canonical_channels, preprocess_edf
 # build_site_qt fits the cached per-site QT at inference; fit_transductive_qt is
 # re-exported so team_code and evaluate_loso share the one src.transductive source
@@ -195,6 +199,58 @@ def _use_transductive_from_env() -> bool:
     )
 
 
+def _use_caisr_only_from_env() -> bool:
+    """Read the SLEEP_ML_CAISR_ONLY env toggle (baked into the model at train time).
+
+    When set, train_model/run_model use the lean CAISR-only pipeline: features are
+    the 29-column stage-transition-dynamics + soft-probability-microstructure core
+    (src.features), computed from the tiny algorithmic-annotation EDFs ALONE — the
+    raw physio EDF is never opened. This is the montage-robust, cross-site-
+    transferable core (LOSO AC-AUROC 0.644, CI[0.615,0.672]; see
+    RSWA_ABLATION_RESULTS.md), and it is maximally grader-robust: no raw-signal
+    processing (the OOM/timeout risk in design/OOM_ROOTCAUSE.md), no torch, tiny I/O.
+    Like SLEEP_ML_TRANSDUCTIVE, the two entries differ only by this env var; the
+    toggle is baked into model_data['caisr_only'] so run_model needs no env var.
+    Recognizes {1, true, on} (case-insensitive); anything else is False.
+    """
+    return os.environ.get('SLEEP_ML_CAISR_ONLY', '').strip().casefold() in (
+        '1', 'true', 'on'
+    )
+
+
+def _extract_caisr_only_features(algo_data: dict | None) -> dict:
+    """Lean CAISR-only feature core: 24 stage-transition-dynamics + 5 soft-prob-
+    microstructure = 29 features. Pure CAISR label-math — needs NO raw physio.
+
+    Returns {} when CAISR is absent/too-short (both extractors return {}), so the
+    caller reindexes to all-NaN and the record still yields a valid prediction.
+    """
+    if not algo_data:
+        return {}
+    feats = {}
+    feats.update(extract_transition_dynamics(algo_data))
+    feats.update(extract_softprob_microstructure(algo_data))
+    return feats
+
+
+def _extract_caisr_only_record(record: dict, data_folder: str, label: int, demo: dict) -> dict:
+    """Featurize one record from CAISR annotations ONLY. Module-level so the
+    ProcessPoolExecutor can pickle it. Never raises across the pool boundary.
+    """
+    p_id = record[HEADERS['bids_folder']]
+    s_id = record[HEADERS['site_id']]
+    ses_id = record[HEADERS['session_id']]
+    try:
+        algo_data, _ = _load_caisr_annotations(data_folder, s_id, p_id, ses_id)
+        feats = _extract_caisr_only_features(algo_data)
+        if not feats:
+            return {'ok': False, 'patient_id': p_id, 'error': 'no CAISR features'}
+        return {'ok': True, 'features': feats, 'label': label, 'site': s_id,
+                'age': load_age(demo), 'patient_id': p_id}
+    except Exception as exc:
+        return {'ok': False, 'patient_id': p_id, 'error': str(exc)}
+
+
 def resolve_data_folder(data_folder):
     if os.path.exists(os.path.join(data_folder, DEMOGRAPHICS_FILE)):
         return data_folder
@@ -328,6 +384,89 @@ def _collect_patient_data(
 # Training
 # ---------------------------------------------------------------------------
 
+def _train_caisr_only(data_folder, model_folder, verbose):
+    """Train the lean CAISR-only model (see _use_caisr_only_from_env).
+
+    Extracts the 29-feature core from the algorithmic-annotation EDFs ONLY (no raw
+    physio), then fits a HistGradientBoostingClassifier (native-NaN) on the raw
+    features — the exact estimator/config validated at LOSO AC-AUROC 0.644 — and
+    stores a 93rd-percentile decision threshold (~7% CI prevalence). Deliberately
+    NO QT/BAI/ABD/site-QT/augmentation: 'lean beats kitchen-sink' was repeatedly
+    CI-confirmed for cross-site transfer (RSWA_ABLATION_RESULTS.md).
+    """
+    data_folder = resolve_data_folder(data_folder)
+    patient_data_file = os.path.join(data_folder, DEMOGRAPHICS_FILE)
+    patients = find_patients(patient_data_file)
+    demo_df = pd.read_csv(patient_data_file)
+
+    label_demo_lookup: dict = {}
+    for _, row in demo_df.iterrows():
+        p_id = row[HEADERS['bids_folder']]
+        ses_id = row[HEADERS['session_id']]
+        raw_label = row.get(HEADERS['label'])
+        if pd.isna(raw_label):
+            label_val = -1
+        elif isinstance(raw_label, str):
+            label_val = 1 if raw_label.casefold() == 'true' else 0
+        else:
+            label_val = 1 if raw_label else 0
+        label_demo_lookup[(p_id, ses_id)] = (label_val, row.to_dict())
+
+    records, labels, demos = [], [], []
+    for record in patients:
+        key = (record[HEADERS['bids_folder']], record[HEADERS['session_id']])
+        if key not in label_demo_lookup:
+            continue
+        label, demo = label_demo_lookup[key]
+        if label not in (0, 1):
+            continue
+        records.append(record)
+        labels.append(label)
+        demos.append(demo)
+
+    # CAISR EDFs are tiny -> worker memory is trivial, so use the full CPU quota
+    # (not the 5 GB/worker physio cap). SLEEP_ML_MAX_WORKERS overrides.
+    env_cap = os.environ.get('SLEEP_ML_MAX_WORKERS')
+    max_workers = int(env_cap) if env_cap is not None else _container_cpu_count()
+    folders = [data_folder] * len(records)
+
+    if verbose:
+        logger.info("CAISR-only: extracting 29-feature core from %d records "
+                    "(max_workers=%d)...", len(records), max_workers)
+    X_list, y_list = [], []
+    with concurrent.futures.ProcessPoolExecutor(max_workers=max_workers) as executor:
+        for res in executor.map(_extract_caisr_only_record, records, folders, labels, demos):
+            if res['ok']:
+                X_list.append(res['features'])
+                y_list.append(res['label'])
+            elif verbose:
+                logger.warning("  [SKIP] %s: %s", res['patient_id'], res['error'])
+
+    if not X_list:
+        raise Exception("No valid CAISR annotation data found for training.")
+
+    df = pd.DataFrame(X_list)
+    feature_cols = sorted(df.columns)
+    X = df[feature_cols].astype(float).to_numpy()
+    y = np.array(y_list)
+    clf = HistGradientBoostingClassifier(
+        max_iter=300, learning_rate=0.05, l2_regularization=1.0, random_state=42,
+    ).fit(X, y)
+    train_probs = clf.predict_proba(X)[:, 1]
+    decision_threshold = float(np.percentile(train_probs, 93))
+
+    os.makedirs(model_folder, exist_ok=True)
+    save_model(model_folder, {
+        'caisr_only': True,
+        'model': clf,
+        'features': feature_cols,
+        'threshold': decision_threshold,
+    })
+    if verbose:
+        logger.info("CAISR-only model trained on %d records, %d features, "
+                    "threshold=%.4f", len(y), len(feature_cols), decision_threshold)
+
+
 def train_model(data_folder, model_folder, verbose):
     """
     Entry point for the PhysioNet 2026 Challenge Training.
@@ -343,7 +482,13 @@ def train_model(data_folder, model_folder, verbose):
     5. Brain-Age Index (BAI): Ridge regression residual (actual_age - predicted_age).
     6. Train HistGradientBoostingClassifier as the final screening tool.
     7. Compute 93rd-percentile threshold on training probabilities (~7% CI prevalence).
+
+    When SLEEP_ML_CAISR_ONLY is set, delegates to the lean CAISR-only pipeline
+    (_train_caisr_only) instead — the two submission entries differ only by env var.
     """
+    if _use_caisr_only_from_env():
+        return _train_caisr_only(data_folder, model_folder, verbose)
+
     data_folder = resolve_data_folder(data_folder)
     patient_data_file = os.path.join(data_folder, DEMOGRAPHICS_FILE)
     patients = find_patients(patient_data_file)
@@ -714,7 +859,32 @@ def _get_or_build_transductive_qt(
     return qt
 
 
+def _run_caisr_only_impl(model_data, record, data_folder, verbose):
+    """Predict for one record with the lean CAISR-only model. Reads ONLY the
+    algorithmic-annotation EDF (no raw physio). Missing/absent CAISR -> all-NaN
+    feature row -> the HGB (native-NaN) still returns a valid probability.
+    """
+    clf = model_data['model']
+    feature_cols = model_data['features']
+    threshold = model_data.get('threshold', 0.5)
+    data_folder = resolve_data_folder(data_folder)
+    p_id = record[HEADERS['bids_folder']]
+    s_id = record[HEADERS['site_id']]
+    ses_id = record[HEADERS['session_id']]
+    algo_data, _ = _load_caisr_annotations(data_folder, s_id, p_id, ses_id, verbose)
+    feats = _extract_caisr_only_features(algo_data)
+    X = pd.DataFrame([feats]).reindex(
+        columns=feature_cols, fill_value=np.nan
+    ).replace([np.inf, -np.inf], np.nan)
+    prob = float(clf.predict_proba(X)[0][1])
+    return bool(prob >= threshold), prob
+
+
 def _run_model_impl(model_data, record, data_folder, verbose):
+    # CAISR-only entry: baked into the model dict at train time, so run_model needs
+    # no env var. Branch BEFORE touching the v19 keys (the CAISR-only dict omits them).
+    if model_data.get('caisr_only'):
+        return _run_caisr_only_impl(model_data, record, data_folder, verbose)
     clf = model_data['model']
     age_reg = model_data['age_reg']
     age_feats = model_data['age_feats']
