@@ -10,7 +10,7 @@ signals (EEG, ECG, SpO2, Resp) and CAISR annotations.
 
 import numpy as np
 import pandas as pd
-from scipy.signal import welch
+from scipy.signal import welch, butter, filtfilt, iirnotch
 from scipy.stats import entropy
 
 # CAISR stage-code semantics (verified against CAISR's own probability-channel
@@ -359,6 +359,235 @@ def extract_caisr_events(caisr_data):
     features[feat_name] = np.sum(events) / duration_hrs
   return features
 
+def extract_transition_dynamics(caisr_data):
+  """Sleep-stage TRANSITION / fragmentation dynamics from stage_caisr.
+
+  Pure label-math on the stage series (montage/gain/reference-free, available at
+  every site including the test source), and genuinely new: the existing pipeline
+  emits only static stage percentages, never the temporal dynamics. Sleep
+  instability/fragmentation rises in prodromal neurodegeneration.
+
+  All rates are per-hour-of-sleep so they do not scale with recording length.
+  Bouts are runs of the same scored stage; unscored epochs (codes 0/9) break the
+  temporal sequence and are dropped, so a transition is only counted between two
+  consecutive SCORED epochs.
+  """
+  keys = ['transitions_per_hr', 'wake_transitions_per_hr', 'transition_entropy',
+          'n_rem_periods', 'n_awakenings',
+          'bout_mean_W', 'bout_mean_N1', 'bout_mean_N2', 'bout_mean_N3', 'bout_mean_REM',
+          'bout_cv_W', 'bout_cv_N1', 'bout_cv_N2', 'bout_cv_N3', 'bout_cv_REM',
+          # v2 additions (positive-trend on LOSO; mechanistically montage-free):
+          # sleep-onset/REM latencies, specific pathological transition rates, and
+          # first-vs-second-half wake fraction (circadian sleep instability).
+          'sol_epochs', 'rem_latency', 'wake_frac_1st', 'wake_frac_2nd',
+          'tr_N2_W_per_hr', 'tr_REM_W_per_hr', 'tr_N3_W_per_hr',
+          'tr_N2_N1_per_hr', 'tr_N2_REM_per_hr']
+  features = {k: np.nan for k in keys}
+  if 'stage_caisr' not in caisr_data:
+    return {}
+  stages, _ = caisr_data['stage_caisr']
+  stages_int = np.rint(np.asarray(stages)).astype(int)
+  scored = stages_int[np.isin(stages_int, list(_STAGE_SCORED))]
+  # Under ~0.5 h of scored epochs (60 epochs) dynamics are unreliable.
+  if scored.size < 60:
+    return features
+
+  # Latencies use the FULL stage sequence (position matters): epochs from record
+  # start to first sleep, and first-sleep to first REM.
+  sleep_pos = np.where(np.isin(stages_int, list(_STAGE_SLEEP)))[0]
+  if sleep_pos.size:
+    features['sol_epochs'] = float(sleep_pos[0])
+    rem_pos = np.where(stages_int == _STAGE_CODE['REM'])[0]
+    if rem_pos.size and rem_pos[0] > sleep_pos[0]:
+      features['rem_latency'] = float(rem_pos[0] - sleep_pos[0])
+  # First- vs second-half wake fraction over scored epochs (circadian instability).
+  half = scored.size // 2
+  features['wake_frac_1st'] = float((scored[:half] == _STAGE_CODE['W']).mean())
+  features['wake_frac_2nd'] = float((scored[half:] == _STAGE_CODE['W']).mean())
+
+  sleep_hours = int(np.isin(scored, list(_STAGE_SLEEP)).sum()) * 30.0 / 3600.0
+  if sleep_hours <= 0:
+    return features
+
+  changes = scored[1:] != scored[:-1]
+  n_trans = int(changes.sum())
+  features['transitions_per_hr'] = n_trans / sleep_hours
+  # Transitions INTO wake (code 5) per hour of sleep — fragmentation/arousability.
+  into_wake = int(((scored[1:] == _STAGE_CODE['W']) & changes).sum())
+  features['wake_transitions_per_hr'] = into_wake / sleep_hours
+  features['n_awakenings'] = float(into_wake)
+
+  # Specific clinically-meaningful transition rates per hour of sleep (v2):
+  # arousability out of consolidated sleep (N2->W, REM->W, N3->W) and shallowing/
+  # early-REM pressure (N2->N1, N2->REM).
+  for a, b, nm in [(2, 5, 'N2_W'), (4, 5, 'REM_W'), (1, 5, 'N3_W'),
+                   (2, 3, 'N2_N1'), (2, 4, 'N2_REM')]:
+    features[f'tr_{nm}_per_hr'] = int(((scored[:-1] == a) & (scored[1:] == b)).sum()) / sleep_hours
+
+  # Shannon entropy of the transition-type distribution (which from->to pairs
+  # occur), normalized to [0,1] by log(#observed pair types). Higher = less
+  # stereotyped, more disorganized cycling.
+  if n_trans > 0:
+    pairs = scored[:-1][changes] * 10 + scored[1:][changes]
+    _, counts = np.unique(pairs, return_counts=True)
+    p = counts / counts.sum()
+    h = -np.sum(p * np.log(p))
+    features['transition_entropy'] = float(h / np.log(len(p))) if len(p) > 1 else 0.0
+
+  # Number of distinct REM periods (proxy for NREM-REM ultradian cycles).
+  rem = (scored == _STAGE_CODE['REM']).astype(int)
+  features['n_rem_periods'] = float(np.sum(np.diff(rem) == 1) + (rem[0] == 1))
+
+  # Per-stage bout-length statistics (bout = consecutive same-stage epochs * 30 s).
+  boundaries = np.flatnonzero(np.diff(scored)) + 1
+  seg_stages = scored[np.concatenate(([0], boundaries))]
+  seg_lens = np.diff(np.concatenate(([0], boundaries, [scored.size]))) * 30.0
+  for s_name, code in _STAGE_CODE.items():
+    lens = seg_lens[seg_stages == code]
+    if lens.size > 0:
+      m = float(np.mean(lens))
+      features[f'bout_mean_{s_name}'] = m
+      features[f'bout_cv_{s_name}'] = float(np.std(lens) / m) if m > 0 else 0.0
+  return features
+
+
+def extract_softprob_microstructure(caisr_data):
+  """Soft-probability microstructure from caisr_prob_{n1,n2,n3,r,w}.
+
+  Distinct from the existing extract_caisr_probs (which emits only per-channel
+  mean/std). Here we treat the five per-epoch stage probabilities as a
+  distribution and measure (a) staging AMBIGUITY via per-epoch entropy and (b)
+  temporal INSTABILITY via epoch-to-epoch Jensen-Shannon divergence. Ambiguous /
+  unstable automated staging is a montage-robust proxy for degraded NREM
+  grapho-elements. Pure label-math; gain/montage-free; available at every site.
+  """
+  keys = ['softprob_entropy_mean', 'softprob_entropy_p90', 'softprob_ambig_frac',
+          'softprob_js_mean', 'softprob_js_p90']
+  features = {k: np.nan for k in keys}
+  prob_keys = ['caisr_prob_n1', 'caisr_prob_n2', 'caisr_prob_n3',
+               'caisr_prob_r', 'caisr_prob_w']
+  if not all(k in caisr_data for k in prob_keys):
+    return {}
+  cols = [np.clip(np.asarray(caisr_data[k][0], dtype=float), 0.0, 1.0) for k in prob_keys]
+  n = min(len(c) for c in cols)
+  if n < 60:
+    return features
+  P = np.stack([c[:n] for c in cols], axis=1)  # [n_epochs, 5]
+  # Keep only epochs the model actually scored (some prob mass), renormalize to a
+  # proper distribution per epoch.
+  row_sum = P.sum(axis=1)
+  keep = row_sum > 1e-6
+  P = P[keep] / row_sum[keep, None]
+  if P.shape[0] < 60:
+    return features
+
+  eps = 1e-12
+  ent = -np.sum(P * np.log(P + eps), axis=1) / np.log(5)  # per-epoch entropy in [0,1]
+  features['softprob_entropy_mean'] = float(np.mean(ent))
+  features['softprob_entropy_p90'] = float(np.percentile(ent, 90))
+  features['softprob_ambig_frac'] = float(np.mean(ent > 0.5))
+
+  # Jensen-Shannon divergence between consecutive epochs (temporal instability).
+  A, B = P[:-1], P[1:]
+  M = 0.5 * (A + B)
+  def _kl(x, y):
+    return np.sum(x * (np.log(x + eps) - np.log(y + eps)), axis=1)
+  js = 0.5 * _kl(A, M) + 0.5 * _kl(B, M)
+  js = js / np.log(2)  # normalize to [0,1]
+  features['softprob_js_mean'] = float(np.mean(js))
+  features['softprob_js_p90'] = float(np.percentile(js, 90))
+  return features
+
+
+def _resp_event_epoch_mask(airflow, air_sfreq, n_epochs, epoch_sec=30, drop_frac=0.4):
+  """Per-epoch boolean: True where a respiratory event (airflow envelope drop
+  >drop_frac vs a local 2-min baseline) contaminates the epoch. Computed IDENTICALLY
+  at every site from RAW airflow/effort (never CAISR resp, which is absent at the
+  test source) so REM-atonia cleaning is symmetric train/test. Returns all-False if
+  airflow is unusable."""
+  mask = np.zeros(n_epochs, dtype=bool)
+  if airflow is None or air_sfreq <= 0:
+    return mask
+  a = np.abs(np.asarray(airflow, dtype=float))
+  spe = int(round(epoch_sec * air_sfreq))
+  if spe <= 0:
+    return mask
+  # per-epoch envelope (mean rectified), local 2-min (4-epoch each side) baseline
+  ep_env = np.array([np.nanmean(a[i*spe:(i+1)*spe]) if a[i*spe:(i+1)*spe].size else np.nan
+                     for i in range(min(n_epochs, len(a)//spe))])
+  for i in range(len(ep_env)):
+    lo = max(0, i-4); hi = min(len(ep_env), i+5)
+    base = np.nanmedian(ep_env[lo:hi])
+    if np.isfinite(base) and base > 0 and np.isfinite(ep_env[i]) and ep_env[i] < (1-drop_frac)*base:
+      mask[i] = True
+  return mask
+
+
+def extract_rswa(emg_1d, emg_sfreq, stage_caisr, resp_event_mask=None):
+  """REM-without-atonia (RSWA) from chin EMG — the RBD/synucleinopathy prodrome
+  marker. All features are within-recording RATIOS / relative-threshold counts
+  (gain-invariant: EDF units are unreliable). REM/N2 epochs from CAISR stage codes
+  4/2. REM epochs flagged by resp_event_mask (raw-airflow respiratory events) are
+  excluded to kill OSA/CPAP pseudo-RSWA. NaN (consistent columns) when chin EMG or
+  REM is insufficient."""
+  keys = ['REM_tonic_ratio', 'REM_phasic_burst_rate', 'REM_tone_spread']
+  features = {k: np.nan for k in keys}
+  if emg_1d is None or emg_sfreq is None or emg_sfreq <= 0 or stage_caisr is None:
+    return features
+  emg = np.asarray(emg_1d, dtype=float)
+  emg = np.nan_to_num(emg, nan=0.0, posinf=0.0, neginf=0.0)
+  if emg.size < emg_sfreq * 60:
+    return features
+  nyq = emg_sfreq / 2.0
+  hi = min(95.0, nyq - 1.0)
+  if hi <= 10.0:
+    return features
+  try:
+    b, a = butter(4, [10.0/nyq, hi/nyq], btype='band')
+    x = filtfilt(b, a, emg)
+    for f0 in (50.0, 60.0):
+      if f0 < nyq:
+        bn, an = iirnotch(f0/nyq, 30.0)
+        x = filtfilt(bn, an, x)
+  except Exception:
+    return features
+  rect = np.abs(x)
+
+  stages = np.rint(np.asarray(stage_caisr)).astype(int)
+  spe = int(round(30 * emg_sfreq))  # EMG samples per 30-s epoch
+  if spe <= 0:
+    return features
+  n_ep = min(len(stages), len(rect) // spe)
+  if n_ep < 2:
+    return features
+
+  # 3-s RMS windows tagged by their epoch's stage; drop REM epochs with resp events.
+  w = int(round(3 * emg_sfreq))
+  rem_rms, n2_rms = [], []
+  for e in range(n_ep):
+    st = stages[e]
+    if st == 4 and resp_event_mask is not None and e < len(resp_event_mask) and resp_event_mask[e]:
+      continue  # respiratory-event-contaminated REM epoch
+    if st not in (2, 4):
+      continue
+    seg = rect[e*spe:(e+1)*spe]
+    rms = [np.sqrt(np.mean(seg[s:s+w]**2)) for s in range(0, len(seg)-w+1, w)]
+    (rem_rms if st == 4 else n2_rms).extend(rms)
+  rem_rms = np.array(rem_rms); n2_rms = np.array(n2_rms)
+  if rem_rms.size < 10 or n2_rms.size < 10:
+    return features
+
+  features['REM_tonic_ratio'] = float(np.median(rem_rms) / (np.median(n2_rms) + 1e-9))
+  p10, p90 = np.percentile(rem_rms, [10, 90])
+  features['REM_tone_spread'] = float(p90 / (p10 + 1e-9))
+  # phasic bursts: 3-s REM windows exceeding k x (REM 5th-pct baseline), per REM min.
+  baseline = np.percentile(rem_rms, 5)
+  n_burst = int(np.sum(rem_rms > 4.0 * (baseline + 1e-9)))
+  rem_minutes = rem_rms.size * 3.0 / 60.0
+  features['REM_phasic_burst_rate'] = float(n_burst / rem_minutes) if rem_minutes > 0 else np.nan
+  return features
+
+
 def extract_demographic_features(demographics):
   """
   Extracts a safe, explicitly-named set of demographic predictors.
@@ -390,7 +619,7 @@ def extract_demographic_features(demographics):
 
 
 def get_all_features(physio_data, physio_ch_names, caisr_data, caisr_ch_names,
-                     demographics):
+                     demographics, emg_native=None, resp_event_mask=None):
   """Master function that orchestrates all feature extraction modules.
 
   Args:
@@ -420,6 +649,16 @@ def get_all_features(physio_data, physio_ch_names, caisr_data, caisr_ch_names,
     features.update(extract_caisr_events(caisr_data))
     features.update(extract_stage_specific_eeg(
         physio_data, 100, physio_ch_names, caisr_data))
+    # New (Step-0) montage/gain-free CAISR dynamics — genuinely untried families.
+    features.update(extract_transition_dynamics(caisr_data))
+    features.update(extract_softprob_microstructure(caisr_data))
+
+  # RSWA (REM-without-atonia) from native-rate chin EMG (read outside this pure
+  # function, via emg_native=(emg_1d, sfreq)). REM epochs from CAISR stage; guarded
+  # so records without chin EMG or CAISR degrade to NaN (not a crash).
+  if emg_native is not None and caisr_data and 'stage_caisr' in caisr_data:
+    features.update(extract_rswa(emg_native[0], emg_native[1],
+                                 caisr_data['stage_caisr'][0], resp_event_mask))
 
   # Include only safe demographic features — never the raw dict.
   features.update(extract_demographic_features(demographics))

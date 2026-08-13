@@ -40,6 +40,52 @@ _COMP_ALIASES = {
 def normalize_channel_name(name): return name.upper().replace(':', '-').strip()
 
 
+# Chin-EMG resolution for RSWA. Chin EMG carries the REM-atonia signal at 10-100 Hz,
+# ABOVE the 100 Hz preprocess cache's Nyquist (50 Hz), so it must be read at NATIVE
+# rate directly from the raw EDF, bypassing the resampled NPZ cache.
+_CHIN_SINGLE = ['CHIN1-CHIN2', 'CHIN EMG', 'CHIN_EMG', 'EMG CHIN', 'CHIN-EMG',
+                'SUBMENTAL', 'EMG.SUBM', 'CHIN']
+_CHIN_BIPOLAR = [('CHIN1', 'CHIN2'), ('CHIN1', 'CHIN3'), ('CHINL', 'CHINR'),
+                 ('CHIN L', 'CHIN R'), ('EMG1', 'EMG2')]
+
+
+def load_chin_emg_native(edf_path):
+    """Read chin EMG at its native sampling rate from the raw EDF (no resample).
+
+    Returns (emg_1d, sfreq) or (None, None) if no chin EMG channel is resolvable
+    or the file cannot be read. Prefers a pre-formed bipolar chin channel, then a
+    CHIN1/CHIN2 (or EMG1/EMG2) pair differenced, then a lone chin channel. Leg-EMG
+    channels are excluded. Uses preload=False + pick so only the chin channel(s)
+    are loaded from disk (bounded RAM), matching preprocess_edf's pattern.
+    """
+    import mne
+    try:
+        raw = mne.io.read_raw_edf(edf_path, preload=False, verbose=False)
+    except Exception:
+        return None, None
+    up = [normalize_channel_name(c) for c in raw.ch_names]
+
+    def _load(norm_names):
+        # norm_names are NORMALIZED labels; resolve to original names via `up`.
+        idxs = [up.index(n) for n in norm_names]
+        raw.pick([raw.ch_names[i] for i in idxs])
+        raw.load_data(verbose=False)
+        after = [normalize_channel_name(c) for c in raw.ch_names]
+        return raw.get_data(), after
+
+    for s in _CHIN_SINGLE:            # pre-formed single/bipolar-labelled chin channel
+        if s in up:
+            d, _ = _load([s]); return d[0], float(raw.info['sfreq'])
+    for a, b in _CHIN_BIPOLAR:        # difference a raw pair
+        if a in up and b in up:
+            d, after = _load([a, b])
+            return d[after.index(a)] - d[after.index(b)], float(raw.info['sfreq'])
+    for c in up:                      # lone chin/EMG, never a leg channel
+        if ('CHIN' in c or c == 'EMG') and 'LEG' not in c and 'LAT' not in c and 'RAT' not in c:
+            d, _ = _load([c]); return d[0], float(raw.info['sfreq'])
+    return None, None
+
+
 def _find_needed_picks(ch_names_raw: list[str]) -> list[int]:
     """Return sorted indices of channels needed for canonical channel extraction.
 

@@ -36,8 +36,16 @@ from tqdm import tqdm
 from helper_code import *
 from src.annotations import read_caisr_annotations
 from src.degradation import MASK_PREFIX, augment_records
-from src.features import get_all_features
+from src.features import (
+    extract_softprob_microstructure,
+    extract_transition_dynamics,
+    get_all_features,
+)
 from src.preprocess import apply_filters, get_canonical_channels, preprocess_edf
+# build_site_qt fits the cached per-site QT at inference; fit_transductive_qt is
+# re-exported so team_code and evaluate_loso share the one src.transductive source
+# (anti-drift, the #41 lesson) — both reference the identical function object.
+from src.transductive import build_site_qt, fit_transductive_qt  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -177,6 +185,72 @@ def _impute_for_linear(frame, medians):
     return frame.fillna(medians).fillna(0.0)
 
 
+def _use_transductive_from_env() -> bool:
+    """Read the SLEEP_ML_TRANSDUCTIVE env toggle (baked into the model at train time).
+
+    Transductive normalization is a train-time decision carried in the model dict:
+    train_model and run_model are separate invocations, so the env var is read here
+    and stored on model_data['use_transductive']. Recognizes {1, true, on}
+    (case-insensitive, surrounding whitespace stripped); anything else is False.
+    The two submission entries differ ONLY by this env var in their Dockerfile.
+    """
+    return os.environ.get('SLEEP_ML_TRANSDUCTIVE', '').strip().casefold() in (
+        '1', 'true', 'on'
+    )
+
+
+def _use_caisr_only_from_env() -> bool:
+    """Read the SLEEP_ML_CAISR_ONLY env toggle (baked into the model at train time).
+
+    When set, train_model/run_model use the lean CAISR-only pipeline: features are
+    the 29-column stage-transition-dynamics + soft-probability-microstructure core
+    (src.features), computed from the tiny algorithmic-annotation EDFs ALONE — the
+    raw physio EDF is never opened. This is the montage-robust, cross-site-
+    transferable core (LOSO AC-AUROC 0.644, CI[0.615,0.672]; see
+    RSWA_ABLATION_RESULTS.md), and it is maximally grader-robust: no raw-signal
+    processing (the OOM/timeout risk in design/OOM_ROOTCAUSE.md), no torch, tiny I/O.
+    Like SLEEP_ML_TRANSDUCTIVE, the two entries differ only by this env var; the
+    toggle is baked into model_data['caisr_only'] so run_model needs no env var.
+    Recognizes {1, true, on} (case-insensitive); anything else is False.
+    """
+    return os.environ.get('SLEEP_ML_CAISR_ONLY', '').strip().casefold() in (
+        '1', 'true', 'on'
+    )
+
+
+def _extract_caisr_only_features(algo_data: dict | None) -> dict:
+    """Lean CAISR-only feature core: 24 stage-transition-dynamics + 5 soft-prob-
+    microstructure = 29 features. Pure CAISR label-math — needs NO raw physio.
+
+    Returns {} when CAISR is absent/too-short (both extractors return {}), so the
+    caller reindexes to all-NaN and the record still yields a valid prediction.
+    """
+    if not algo_data:
+        return {}
+    feats = {}
+    feats.update(extract_transition_dynamics(algo_data))
+    feats.update(extract_softprob_microstructure(algo_data))
+    return feats
+
+
+def _extract_caisr_only_record(record: dict, data_folder: str, label: int, demo: dict) -> dict:
+    """Featurize one record from CAISR annotations ONLY. Module-level so the
+    ProcessPoolExecutor can pickle it. Never raises across the pool boundary.
+    """
+    p_id = record[HEADERS['bids_folder']]
+    s_id = record[HEADERS['site_id']]
+    ses_id = record[HEADERS['session_id']]
+    try:
+        algo_data, _ = _load_caisr_annotations(data_folder, s_id, p_id, ses_id)
+        feats = _extract_caisr_only_features(algo_data)
+        if not feats:
+            return {'ok': False, 'patient_id': p_id, 'error': 'no CAISR features'}
+        return {'ok': True, 'features': feats, 'label': label, 'site': s_id,
+                'age': load_age(demo), 'patient_id': p_id}
+    except Exception as exc:
+        return {'ok': False, 'patient_id': p_id, 'error': str(exc)}
+
+
 def resolve_data_folder(data_folder):
     if os.path.exists(os.path.join(data_folder, DEMOGRAPHICS_FILE)):
         return data_folder
@@ -310,6 +384,89 @@ def _collect_patient_data(
 # Training
 # ---------------------------------------------------------------------------
 
+def _train_caisr_only(data_folder, model_folder, verbose):
+    """Train the lean CAISR-only model (see _use_caisr_only_from_env).
+
+    Extracts the 29-feature core from the algorithmic-annotation EDFs ONLY (no raw
+    physio), then fits a HistGradientBoostingClassifier (native-NaN) on the raw
+    features — the exact estimator/config validated at LOSO AC-AUROC 0.644 — and
+    stores a 93rd-percentile decision threshold (~7% CI prevalence). Deliberately
+    NO QT/BAI/ABD/site-QT/augmentation: 'lean beats kitchen-sink' was repeatedly
+    CI-confirmed for cross-site transfer (RSWA_ABLATION_RESULTS.md).
+    """
+    data_folder = resolve_data_folder(data_folder)
+    patient_data_file = os.path.join(data_folder, DEMOGRAPHICS_FILE)
+    patients = find_patients(patient_data_file)
+    demo_df = pd.read_csv(patient_data_file)
+
+    label_demo_lookup: dict = {}
+    for _, row in demo_df.iterrows():
+        p_id = row[HEADERS['bids_folder']]
+        ses_id = row[HEADERS['session_id']]
+        raw_label = row.get(HEADERS['label'])
+        if pd.isna(raw_label):
+            label_val = -1
+        elif isinstance(raw_label, str):
+            label_val = 1 if raw_label.casefold() == 'true' else 0
+        else:
+            label_val = 1 if raw_label else 0
+        label_demo_lookup[(p_id, ses_id)] = (label_val, row.to_dict())
+
+    records, labels, demos = [], [], []
+    for record in patients:
+        key = (record[HEADERS['bids_folder']], record[HEADERS['session_id']])
+        if key not in label_demo_lookup:
+            continue
+        label, demo = label_demo_lookup[key]
+        if label not in (0, 1):
+            continue
+        records.append(record)
+        labels.append(label)
+        demos.append(demo)
+
+    # CAISR EDFs are tiny -> worker memory is trivial, so use the full CPU quota
+    # (not the 5 GB/worker physio cap). SLEEP_ML_MAX_WORKERS overrides.
+    env_cap = os.environ.get('SLEEP_ML_MAX_WORKERS')
+    max_workers = int(env_cap) if env_cap is not None else _container_cpu_count()
+    folders = [data_folder] * len(records)
+
+    if verbose:
+        logger.info("CAISR-only: extracting 29-feature core from %d records "
+                    "(max_workers=%d)...", len(records), max_workers)
+    X_list, y_list = [], []
+    with concurrent.futures.ProcessPoolExecutor(max_workers=max_workers) as executor:
+        for res in executor.map(_extract_caisr_only_record, records, folders, labels, demos):
+            if res['ok']:
+                X_list.append(res['features'])
+                y_list.append(res['label'])
+            elif verbose:
+                logger.warning("  [SKIP] %s: %s", res['patient_id'], res['error'])
+
+    if not X_list:
+        raise Exception("No valid CAISR annotation data found for training.")
+
+    df = pd.DataFrame(X_list)
+    feature_cols = sorted(df.columns)
+    X = df[feature_cols].astype(float).to_numpy()
+    y = np.array(y_list)
+    clf = HistGradientBoostingClassifier(
+        max_iter=300, learning_rate=0.05, l2_regularization=1.0, random_state=42,
+    ).fit(X, y)
+    train_probs = clf.predict_proba(X)[:, 1]
+    decision_threshold = float(np.percentile(train_probs, 93))
+
+    os.makedirs(model_folder, exist_ok=True)
+    save_model(model_folder, {
+        'caisr_only': True,
+        'model': clf,
+        'features': feature_cols,
+        'threshold': decision_threshold,
+    })
+    if verbose:
+        logger.info("CAISR-only model trained on %d records, %d features, "
+                    "threshold=%.4f", len(y), len(feature_cols), decision_threshold)
+
+
 def train_model(data_folder, model_folder, verbose):
     """
     Entry point for the PhysioNet 2026 Challenge Training.
@@ -325,7 +482,13 @@ def train_model(data_folder, model_folder, verbose):
     5. Brain-Age Index (BAI): Ridge regression residual (actual_age - predicted_age).
     6. Train HistGradientBoostingClassifier as the final screening tool.
     7. Compute 93rd-percentile threshold on training probabilities (~7% CI prevalence).
+
+    When SLEEP_ML_CAISR_ONLY is set, delegates to the lean CAISR-only pipeline
+    (_train_caisr_only) instead — the two submission entries differ only by env var.
     """
+    if _use_caisr_only_from_env():
+        return _train_caisr_only(data_folder, model_folder, verbose)
+
     data_folder = resolve_data_folder(data_folder)
     patient_data_file = os.path.join(data_folder, DEMOGRAPHICS_FILE)
     patients = find_patients(patient_data_file)
@@ -530,6 +693,10 @@ def train_model(data_folder, model_folder, verbose):
         # Per-column medians (in QT-normalized space) for imputing the BAI Ridge
         # inputs at inference — identical to training. Missing key -> {} -> 0.0.
         'linear_impute_medians': linear_impute_medians,
+        # Transductive-normalization toggle, baked in from the env at train time.
+        # Inference reads model_data.get('use_transductive', False); when False the
+        # inference path is byte-identical to the non-transductive baseline.
+        'use_transductive': _use_transductive_from_env(),
     }
     save_model(model_folder, model_dict)
 
@@ -568,24 +735,19 @@ def run_model(model_data, record, data_folder, verbose):
         return False, FALLBACK_PROBABILITY
 
 
-def _run_model_impl(model_data, record, data_folder, verbose):
-    clf = model_data['model']
-    age_reg = model_data['age_reg']
-    age_feats = model_data['age_feats']
-    robust_features = model_data['features']
-    all_feature_names = model_data['all_features']
-    site_transformers = model_data['transformers']
-    global_qt = model_data['global_transformer']
-    numeric_cols = model_data['numeric_cols']
-    # Task 8: new keys read via .get() with safe defaults for backward compatibility
-    age_residualizers = model_data.get('age_residualizers', {})
-    threshold = model_data.get('threshold', 0.5)
-    linear_impute_medians = model_data.get('linear_impute_medians', {})
+def _featurize_record(record, data_folder, verbose):
+    """Featurize one record via the inference path. Returns (feats, demo, age).
 
+    `data_folder` MUST already be resolved (resolve_data_folder). This is the
+    single-record featurization shared by _run_model_impl and the transductive
+    first-call site build, so the batch and per-record paths are byte-identical
+    (anti-drift). It preserves the CAISR Level-2 retry and may RAISE on a hard
+    failure — the single-record caller relies on run_model's outer cascade to
+    catch it, and the batch build catches it per record to skip that patient.
+    """
     p_id = record[HEADERS['bids_folder']]
     s_id = record[HEADERS['site_id']]
     ses_id = record[HEADERS['session_id']]
-    data_folder = resolve_data_folder(data_folder)
     demo = load_demographics(
         os.path.join(data_folder, DEMOGRAPHICS_FILE), p_id, ses_id
     )
@@ -613,7 +775,7 @@ def _run_model_impl(model_data, record, data_folder, verbose):
             except Exception as exc:
                 # Level 2: a malformed CAISR file must not cost us the record.
                 # Retry physio-only; the CAISR-derived columns are then simply
-                # absent and are filled by the reindex below.
+                # absent and are filled by the reindex at the call site.
                 if algo_data is None:
                     raise
                 if verbose:
@@ -623,6 +785,149 @@ def _run_model_impl(model_data, record, data_folder, verbose):
                 feats = get_all_features(
                     physio_data, physio_names, None, [], demo,
                 )
+    return feats, demo, actual_age
+
+
+def _build_site_raw_frame(model_data, s_id, data_folder, all_feature_names, verbose):
+    """Featurize every record of an unseen site and return its raw feature frame.
+
+    Enumerates the site from data_folder/demographics.csv (helper_code.find_patients,
+    filtered to `s_id`) and featurizes each record through the SAME per-record path
+    the inference loop uses (_featurize_record), caching each result on
+    model_data['_feat_cache'] so the loop does not re-featurize. Records whose
+    featurization raises are skipped (mirrors training, which drops failed records).
+    Builds the frame with the SAME reindex(all_feature_names, fill_value=nan).
+    replace(inf→nan) as the single-record path. Returns an empty DataFrame when no
+    record featurizes, so the caller falls back to the global QT.
+    """
+    patient_file = os.path.join(data_folder, DEMOGRAPHICS_FILE)
+    all_patients = find_patients(patient_file)
+    site_records = [r for r in all_patients if r[HEADERS['site_id']] == s_id]
+    feat_cache = model_data.setdefault('_feat_cache', {})
+    rows = []
+    for rec in site_records:
+        r_pid = rec[HEADERS['bids_folder']]
+        r_ses = rec[HEADERS['session_id']]
+        key = (r_pid, r_ses, s_id)
+        try:
+            feats, demo, age = _featurize_record(rec, data_folder, verbose)
+        except Exception as exc:
+            if verbose:
+                logger.warning("  [TRANSDUCTIVE] %s/%s: featurization failed "
+                               "(%s: %s); skipping record",
+                               s_id, r_pid, type(exc).__name__, exc)
+            continue
+        feat_cache[key] = (feats, demo, age)
+        rows.append(feats)
+    if not rows:
+        return pd.DataFrame()
+    return pd.DataFrame(rows).reindex(
+        columns=all_feature_names, fill_value=np.nan
+    ).replace([np.inf, -np.inf], np.nan)
+
+
+def _get_or_build_transductive_qt(
+    model_data, s_id, data_folder, all_feature_names, raw_numeric_cols, verbose,
+):
+    """Return the cached transductive QT for an unseen site, building it once.
+
+    On the first inference call for an unseen `s_id`, enumerate + featurize the
+    whole site and fit a QuantileTransformer on its OWN `raw_numeric_cols`, caching
+    it on model_data['_transductive_qt']. The build is wrapped in try/except and
+    ANY failure — enumeration, featurization, fitting, or fewer than min_n usable
+    records (build_site_qt returns None) — caches a None sentinel and returns None
+    so the caller falls back to the training global QT. Never raises: preserves
+    run_model's cascade and the NaN handling exactly.
+    """
+    cache = model_data.setdefault('_transductive_qt', {})
+    if s_id in cache:
+        return cache[s_id]  # may be a None sentinel meaning "use the global QT"
+    qt = None
+    try:
+        site_raw = _build_site_raw_frame(
+            model_data, s_id, data_folder, all_feature_names, verbose
+        )
+        # build_site_qt returns None when < min_n usable records -> global QT.
+        qt = build_site_qt(site_raw, raw_numeric_cols)
+    except Exception as exc:
+        if verbose:
+            logger.warning("  [TRANSDUCTIVE] %s: transductive QT build failed "
+                           "(%s: %s); falling back to the training global QT",
+                           s_id, type(exc).__name__, exc)
+        qt = None
+    cache[s_id] = qt
+    return qt
+
+
+def _run_caisr_only_impl(model_data, record, data_folder, verbose):
+    """Predict for one record with the lean CAISR-only model. Reads ONLY the
+    algorithmic-annotation EDF (no raw physio). Missing/absent CAISR -> all-NaN
+    feature row -> the HGB (native-NaN) still returns a valid probability.
+    """
+    clf = model_data['model']
+    feature_cols = model_data['features']
+    threshold = model_data.get('threshold', 0.5)
+    data_folder = resolve_data_folder(data_folder)
+    p_id = record[HEADERS['bids_folder']]
+    s_id = record[HEADERS['site_id']]
+    ses_id = record[HEADERS['session_id']]
+    algo_data, _ = _load_caisr_annotations(data_folder, s_id, p_id, ses_id, verbose)
+    feats = _extract_caisr_only_features(algo_data)
+    X = pd.DataFrame([feats]).reindex(
+        columns=feature_cols, fill_value=np.nan
+    ).replace([np.inf, -np.inf], np.nan)
+    prob = float(clf.predict_proba(X)[0][1])
+    return bool(prob >= threshold), prob
+
+
+def _run_model_impl(model_data, record, data_folder, verbose):
+    # CAISR-only entry: baked into the model dict at train time, so run_model needs
+    # no env var. Branch BEFORE touching the v19 keys (the CAISR-only dict omits them).
+    if model_data.get('caisr_only'):
+        return _run_caisr_only_impl(model_data, record, data_folder, verbose)
+    clf = model_data['model']
+    age_reg = model_data['age_reg']
+    age_feats = model_data['age_feats']
+    robust_features = model_data['features']
+    all_feature_names = model_data['all_features']
+    site_transformers = model_data['transformers']
+    global_qt = model_data['global_transformer']
+    numeric_cols = model_data['numeric_cols']
+    # Task 8: new keys read via .get() with safe defaults for backward compatibility
+    age_residualizers = model_data.get('age_residualizers', {})
+    threshold = model_data.get('threshold', 0.5)
+    linear_impute_medians = model_data.get('linear_impute_medians', {})
+    use_transductive = model_data.get('use_transductive', False)
+
+    p_id = record[HEADERS['bids_folder']]
+    s_id = record[HEADERS['site_id']]
+    ses_id = record[HEADERS['session_id']]
+    data_folder = resolve_data_folder(data_folder)
+
+    # Validity masks bypass the QT (they are 0/1), same as at training.
+    raw_numeric_cols = [c for c in numeric_cols
+                        if c != 'BAI' and not c.startswith(MASK_PREFIX)]
+
+    # Transductive normalization (unseen sites only). On the FIRST call for an
+    # unseen site we enumerate + featurize the whole site and fit a QT on its own
+    # feature distribution, caching it for the rest of the loop. Any failure -> None
+    # sentinel -> the training global QT below. Seen sites and the OFF path skip
+    # this entirely, so the OFF path is byte-identical to the baseline.
+    transductive_qt = None
+    if use_transductive and s_id not in site_transformers:
+        transductive_qt = _get_or_build_transductive_qt(
+            model_data, s_id, data_folder, all_feature_names, raw_numeric_cols,
+            verbose,
+        )
+
+    # Featurize this record, reusing the cached features from the transductive
+    # batch build when present so the loop does not re-featurize.
+    feat_cache = model_data.get('_feat_cache')
+    cache_key = (p_id, ses_id, s_id)
+    if feat_cache is not None and cache_key in feat_cache:
+        feats, demo, actual_age = feat_cache[cache_key]
+    else:
+        feats, demo, actual_age = _featurize_record(record, data_folder, verbose)
 
     # Missing / absent features -> NaN, not 0. QT and the final classifier both
     # pass NaN through; filling 0 would map missing -> QT -> the -5.199 clip bound,
@@ -631,11 +936,12 @@ def _run_model_impl(model_data, record, data_folder, verbose):
     full_df = pd.DataFrame([feats]).reindex(
         columns=all_feature_names, fill_value=np.nan
     ).replace([np.inf, -np.inf], np.nan).copy()
-    # Validity masks bypass the QT (they are 0/1), same as at training.
-    raw_numeric_cols = [c for c in numeric_cols
-                        if c != 'BAI' and not c.startswith(MASK_PREFIX)]
     if s_id in site_transformers:
         full_df[raw_numeric_cols] = site_transformers[s_id].transform(
+            full_df[raw_numeric_cols]
+        )
+    elif transductive_qt is not None:
+        full_df[raw_numeric_cols] = transductive_qt.transform(
             full_df[raw_numeric_cols]
         )
     else:
